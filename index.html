@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Voxel Sandbox 3D</title>
+  <title>TerraCraft 3D — Voxel Survival</title>
   <link rel="stylesheet" href="style.css" />
   <script type="importmap">
     {
@@ -16,11 +16,22 @@
 <body>
   <canvas id="game-canvas"></canvas>
 
+  <div id="damage-vignette" aria-hidden="true"></div>
+
   <div id="crosshair" aria-hidden="true"></div>
+  <div id="mining-bar-wrap" class="hidden" aria-hidden="true">
+    <div id="mining-bar-fill"></div>
+  </div>
 
   <div id="top-ui">
-    <div id="hud-hint">Click canvas to look | WASD: Move | Space: Jump | LMB: Break | RMB / E: Place | 1-9: Block</div>
-    <button id="toggle-touch-btn" type="button" aria-label="Toggle touch controls">Touch UI: Off</button>
+    <div id="top-left-group">
+      <div id="status-pill">Day 1 • 08:00 • Forest</div>
+      <div id="hud-hint">Click: Look | WASD: Move | Space: Jump | LMB: Mine/Hit | RMB/F: Place/Use | E: Craft | 1-9: Slot</div>
+    </div>
+    <div id="top-buttons">
+      <button id="btn-craft-toggle" type="button" aria-label="Open crafting menu">Craft (E)</button>
+      <button id="toggle-touch-btn" type="button" aria-label="Toggle touch controls">Touch UI: Off</button>
+    </div>
   </div>
 
   <div id="touch-controls" class="hidden" aria-label="Touch controls">
@@ -33,13 +44,61 @@
     <div id="action-buttons">
       <button id="btn-jump" class="touch-btn" type="button">Jump</button>
       <div class="action-row">
-        <button id="btn-break" class="touch-btn btn-break" type="button">Break</button>
-        <button id="btn-place" class="touch-btn btn-place" type="button">Place</button>
+        <button id="btn-break" class="touch-btn btn-break" type="button">Mine / Hit</button>
+        <button id="btn-place" class="touch-btn btn-place" type="button">Place / Use</button>
       </div>
     </div>
   </div>
 
-  <div id="hotbar" role="toolbar" aria-label="Block hotbar"></div>
+  <div id="item-toast" aria-live="polite"></div>
+
+  <div id="survival-hud" aria-label="Player status">
+    <div class="stat-bar-container" title="Health">
+      <span class="stat-icon health-icon">♥</span>
+      <div class="stat-track">
+        <div id="health-bar-fill" class="stat-fill health-fill" style="width: 100%"></div>
+      </div>
+      <span id="health-text" class="stat-value">20/20</span>
+    </div>
+
+    <div class="stat-bar-container" title="Hunger">
+      <span class="stat-icon hunger-icon">🍖</span>
+      <div class="stat-track">
+        <div id="hunger-bar-fill" class="stat-fill hunger-fill" style="width: 100%"></div>
+      </div>
+      <span id="hunger-text" class="stat-value">20/20</span>
+    </div>
+  </div>
+
+  <div id="hotbar" role="toolbar" aria-label="Item hotbar"></div>
+
+  <div id="crafting-modal" class="hidden" role="dialog" aria-modal="true" aria-labelledby="crafting-title">
+    <div id="crafting-panel">
+      <div class="modal-header">
+        <div>
+          <h2 id="crafting-title">Survival Crafting &amp; Pack</h2>
+          <span id="workbench-status" class="wb-badge">Hand Crafting (Place/Hold Workbench for Metal &amp; Magic)</span>
+        </div>
+        <div class="modal-header-actions">
+          <button id="btn-save-world" class="secondary-btn" type="button">Save</button>
+          <button id="btn-reset-world" class="danger-btn" type="button">New World</button>
+          <button id="btn-close-craft" class="close-btn" type="button" aria-label="Close crafting menu">✕</button>
+        </div>
+      </div>
+
+      <div class="modal-body">
+        <section class="modal-section">
+          <h3>Backpack (Tap item to equip in active Hotbar slot)</h3>
+          <div id="inventory-grid"></div>
+        </section>
+
+        <section class="modal-section">
+          <h3>Crafting Recipes</h3>
+          <div id="recipe-list"></div>
+        </section>
+      </div>
+    </div>
+  </div>
 
   <script type="module" src="game.js"></script>
 </body>
