@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Voxel Sandbox 3D</title>
+  <link rel="stylesheet" href="style.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"
+      }
+    }
+  </script>
+</head>
+<body>
+  <canvas id="game-canvas"></canvas>
+
+  <div id="crosshair" aria-hidden="true"></div>
+
+  <div id="top-ui">
+    <div id="hud-hint">Click canvas to look | WASD: Move | Space: Jump | LMB: Break | RMB / E: Place | 1-9: Block</div>
+    <button id="toggle-touch-btn" type="button" aria-label="Toggle touch controls">Touch UI: Off</button>
+  </div>
+
+  <div id="touch-controls" class="hidden" aria-label="Touch controls">
+    <div id="joystick-zone">
+      <div id="joystick-base">
+        <div id="joystick-knob"></div>
+      </div>
+    </div>
+
+    <div id="action-buttons">
+      <button id="btn-jump" class="touch-btn" type="button">Jump</button>
+      <div class="action-row">
+        <button id="btn-break" class="touch-btn btn-break" type="button">Break</button>
+        <button id="btn-place" class="touch-btn btn-place" type="button">Place</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="hotbar" role="toolbar" aria-label="Block hotbar"></div>
+
+  <script type="module" src="game.js"></script>
+</body>
+</html>
