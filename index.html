@@ -2,45 +2,50 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>TerraCraft 3D — Voxel Survival</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#101922" />
+  <meta name="description" content="Explore, build, and survive in an endless seeded voxel world." />
+  <title>TerraCraft — Voxel Survival</title>
   <link rel="stylesheet" href="style.css" />
   <script type="importmap">
-    {
-      "imports": {
-        "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"
-      }
-    }
+    { "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js" } }
   </script>
 </head>
 <body>
-  <canvas id="game-canvas"></canvas>
-
+  <canvas id="game-canvas" aria-label="TerraCraft world"></canvas>
   <div id="damage-vignette" aria-hidden="true"></div>
-
   <div id="crosshair" aria-hidden="true"></div>
-  <div id="mining-bar-wrap" class="hidden" aria-hidden="true">
-    <div id="mining-bar-fill"></div>
-  </div>
+  <div id="mining-bar-wrap" class="hidden" aria-hidden="true"><div id="mining-bar-fill"></div></div>
 
-  <div id="top-ui">
+  <header id="top-ui">
     <div id="top-left-group">
-      <div id="status-pill">Day 1 • 08:00 • Forest</div>
-      <div id="hud-hint">Click: Look | WASD: Move | Space: Jump | LMB: Mine/Hit | RMB/F: Place/Use | E: Craft | 1-9: Slot</div>
+      <div class="brand-lockup">
+        <svg class="brand-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 1.5 22 7v10l-10 5.5L2 17V7l10-5.5Z" fill="#b8e797"/><path d="m2 7 10 5.5L22 7v10l-10 5.5L2 17V7Z" fill="#5c9769"/><path d="M12 12.5 22 7v10l-10 5.5v-10Z" fill="#38725d"/><path d="m2 12 10 5.5 10-5.5" stroke="#e6ffda" stroke-opacity=".52" stroke-width="1"/></svg>
+        <span>TerraCraft</span>
+      </div>
+      <div id="status-pill"><span id="day-time">Day 1 · 08:00</span><span id="biome-name">Meadow</span><span id="heading" title="Compass heading">N</span></div>
     </div>
     <div id="top-buttons">
-      <button id="btn-craft-toggle" type="button" aria-label="Open crafting menu">Craft (E)</button>
-      <button id="toggle-touch-btn" type="button" aria-label="Toggle touch controls">Touch UI: Off</button>
+      <button id="btn-world-toggle" class="hud-button" type="button" aria-haspopup="dialog" title="World settings (P)">World</button>
+      <button id="btn-craft-toggle" class="hud-button hud-button-accent" type="button" aria-haspopup="dialog">Craft <kbd>E</kbd></button>
     </div>
-  </div>
+  </header>
+
+  <aside id="field-guide" aria-label="Field guide">
+    <button id="guide-toggle" type="button" aria-expanded="true" aria-controls="guide-body">
+      <svg class="guide-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 2 22 12 12 22 2 12 12 2Z" stroke="currentColor" stroke-width="1.5"/><path d="m15.5 8.5-1.8 5.2-5.2 1.8 1.8-5.2 5.2-1.8Z" fill="currentColor"/></svg>
+      <span class="guide-heading"><span class="eyebrow" id="guide-label">FIELD GUIDE</span><strong id="guide-title">First night</strong></span>
+      <span id="guide-count">0 / 3</span><span class="guide-chevron" aria-hidden="true"></span>
+    </button>
+    <div id="guide-body">
+      <ol id="objective-list"></ol>
+      <p id="guide-tip"></p>
+    </div>
+  </aside>
+  <p id="hud-hint">Click to look · WASD to move · Hold left click to mine</p>
 
   <div id="touch-controls" class="hidden" aria-label="Touch controls">
-    <div id="joystick-zone">
-      <div id="joystick-base">
-        <div id="joystick-knob"></div>
-      </div>
-    </div>
-
+    <div id="joystick-zone"><div id="joystick-base"><div id="joystick-knob"></div></div></div>
     <div id="action-buttons">
       <button id="btn-jump" class="touch-btn" type="button">Jump</button>
       <div class="action-row">
@@ -50,56 +55,80 @@
     </div>
   </div>
 
-  <div id="item-toast" aria-live="polite"></div>
-
+  <div id="item-toast" role="status"></div>
   <div id="survival-hud" aria-label="Player status">
-    <div class="stat-bar-container" title="Health">
-      <span class="stat-icon health-icon">♥</span>
-      <div class="stat-track">
-        <div id="health-bar-fill" class="stat-fill health-fill" style="width: 100%"></div>
-      </div>
-      <span id="health-text" class="stat-value">20/20</span>
-    </div>
-
-    <div class="stat-bar-container" title="Hunger">
-      <span class="stat-icon hunger-icon">🍖</span>
-      <div class="stat-track">
-        <div id="hunger-bar-fill" class="stat-fill hunger-fill" style="width: 100%"></div>
-      </div>
-      <span id="hunger-text" class="stat-value">20/20</span>
-    </div>
+    <div class="stat-bar-container" title="Health"><svg class="stat-icon health-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 14.5 1.9 8.3C-2.1 4.26 3.6-.86 8 3.85c4.4-4.71 10.1.41 6.1 4.45L8 14.5Z"/></svg><div class="stat-track" aria-hidden="true"><div id="health-bar-fill" class="stat-fill health-fill"></div></div><span id="health-text" class="stat-value" aria-label="Health: 20 of 20">20/20</span></div>
+    <div class="stat-bar-container" title="Hunger"><svg class="stat-icon hunger-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M9.3 1 12 5.3 16 8l-4 2.7L9.3 15 6 11.1 1 8l5-3.1L9.3 1Z"/></svg><div class="stat-track" aria-hidden="true"><div id="hunger-bar-fill" class="stat-fill hunger-fill"></div></div><span id="hunger-text" class="stat-value" aria-label="Hunger: 20 of 20">20/20</span></div>
   </div>
+  <div id="hotbar" role="group" aria-label="Item hotbar"></div>
 
-  <div id="hotbar" role="toolbar" aria-label="Item hotbar"></div>
-
-  <div id="crafting-modal" class="hidden" role="dialog" aria-modal="true" aria-labelledby="crafting-title">
-    <div id="crafting-panel">
-      <div class="modal-header">
-        <div>
-          <h2 id="crafting-title">Survival Crafting &amp; Pack</h2>
-          <span id="workbench-status" class="wb-badge">Hand Crafting (Place/Hold Workbench for Metal &amp; Magic)</span>
-        </div>
+  <dialog id="crafting-modal" class="game-dialog" aria-labelledby="crafting-title">
+    <div class="dialog-panel">
+      <header class="modal-header">
+        <div><span class="eyebrow">GAME PAUSED</span><h2 id="crafting-title">Craft &amp; backpack</h2></div>
         <div class="modal-header-actions">
           <button id="btn-save-world" class="secondary-btn" type="button">Save</button>
-          <button id="btn-reset-world" class="danger-btn" type="button">New World</button>
-          <button id="btn-close-craft" class="close-btn" type="button" aria-label="Close crafting menu">✕</button>
+          <button id="btn-close-craft" class="close-btn" type="button" aria-label="Close crafting menu" autofocus>×</button>
         </div>
-      </div>
-
+      </header>
       <div class="modal-body">
         <section class="modal-section">
-          <h3>Backpack (Tap item to equip in active Hotbar slot)</h3>
+          <h3>Backpack</h3>
+          <p class="section-hint">Select an item to equip it in your current hotbar slot.</p>
           <div id="inventory-grid"></div>
         </section>
-
         <section class="modal-section">
-          <h3>Crafting Recipes</h3>
+          <h3>Recipes</h3>
+          <p id="workbench-status" class="wb-badge">Hand crafting</p>
           <div id="recipe-list"></div>
         </section>
       </div>
+      <p id="craft-feedback" class="dialog-footer" role="status">The world is paused while you craft.</p>
     </div>
-  </div>
+  </dialog>
 
-  <script type="module" src="game.js"></script>
+  <dialog id="world-modal" class="game-dialog world-dialog" aria-labelledby="world-title">
+    <div class="dialog-panel">
+      <header class="modal-header">
+        <div><span class="eyebrow">GAME PAUSED</span><h2 id="world-title">World settings</h2></div>
+        <button id="btn-close-world" class="close-btn" type="button" aria-label="Close world settings" autofocus>×</button>
+      </header>
+      <div class="world-body">
+        <div class="world-grid">
+          <section class="world-card">
+            <h3>Current seed</h3>
+            <div class="seed-display"><code id="current-seed"></code><button id="btn-copy-seed" type="button" class="secondary-btn">Copy</button></div>
+            <p id="world-position" class="section-hint"></p>
+            <p class="section-hint">The same seed generates the same landscape. Your block edits and inventory are saved in this browser.</p>
+            <button id="toggle-touch-btn" class="secondary-btn" type="button" aria-pressed="false">Touch controls: Off</button>
+            <button id="btn-export-legacy" class="text-button hidden" type="button">Download original preset save</button>
+          </section>
+          <form id="world-form" class="world-card">
+            <h3>Explore a new world</h3>
+            <label for="world-seed">Seed</label>
+            <div class="seed-input-row">
+              <input id="world-seed" type="text" maxlength="48" placeholder="Random if left blank" autocomplete="off" spellcheck="false" />
+              <button id="btn-random-seed" class="secondary-btn" type="button">Shuffle</button>
+            </div>
+            <button class="primary-btn" type="submit">Create world</button>
+          </form>
+        </div>
+        <div class="world-actions">
+          <button id="btn-reset-world" class="text-button danger-text" type="button">Reset this seed</button>
+          <button id="btn-restore-world" class="text-button" type="button" disabled>Restore previous world</button>
+        </div>
+        <div id="world-confirm" class="hidden" role="group" aria-labelledby="confirm-description">
+          <p id="confirm-description"></p>
+          <div class="world-actions">
+            <button id="btn-cancel-world-change" class="secondary-btn" type="button">Cancel</button>
+            <button id="btn-confirm-world-change" class="danger-btn" type="button">Replace world</button>
+          </div>
+        </div>
+        <p id="world-message" role="status"></p>
+      </div>
+    </div>
+  </dialog>
+
+  <script type="module" src="./game.js"></script>
 </body>
 </html>
