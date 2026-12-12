@@ -1,11 +1,11 @@
 import * as THREE from 'three';
 import {
-  BLOCK_ID, CHUNK_SIZE, CHUNK_LAYER, WORLD_HEIGHT, SEA_LEVEL, GENERATOR_VERSION,
+  BLOCK_ID, CHUNK_SIZE, CHUNK_LAYER, WORLD_HEIGHT, SEA_LEVEL,
   VoxelWorld, normalizeSeed, randomSeed, chunkCoord, chunkKey, localIndex,
   isSolidBlock, castVoxelRay, canMeleeAttack, freezeSurface
 } from './world.js';
 import { ITEM_ID, BLOCK_DEFS, ITEM_DEFS, getEntryName, isBlockId, isKnownItem, miningStats, requiredMiningTier } from './items.js';
-import { HOTBAR_COUNT, slotsOf, makeStack, insertStack, takeSlot, countItem, legacyToSlots, newFurnace, stepFurnace } from './inventory.js';
+import { HOTBAR_COUNT, slotsOf, makeStack, insertStack, takeSlot, countItem, newFurnace, stepFurnace } from './inventory.js';
 import { PackUI, slotButton } from './pack-ui.js';
 import { ItemDrops } from './drops.js';
 import { WorldEffects } from './effects.js';
@@ -27,7 +27,7 @@ import {
   SNEAK_SPEED, SWIM_SPEED, SWIM_HEIGHT, SWIM_EYE, GRAVITY, JUMP_SPEED, overlapsVoxel, coveredByWater,
   canMoveHorizontally, sweepVertical, shortStep, fallDamage, attackDamage, rayBoxEntry, eatFood, exhaust, tickFood
 } from './survival.js';
-import { SAVE_KEY, LEGACY_SAVE_KEY, FIRST_MORNING, emptyGuide, encodeSave, parseSave } from './save.js';
+import { FIRST_MORNING, emptyGuide, freshWorldState, openSaveStore } from './save.js';
 
 // ============================================================================
 // 1. CONFIGURATION & ASSET-READY TEXTURE HOOKS
@@ -1242,8 +1242,17 @@ guideToggle.addEventListener('click', () => {
 let previousWorld = null;
 let pendingWorldChange = null;
 let lastSaveAt = 0;
-let unreadableSave = false;
-let legacySave = null;
+let saveStore;
+
+const SAVE_MESSAGES = {
+  newer: 'This save was made by a newer version of TerraCraft. Reload the latest version; your save has not been changed.',
+  invalid: 'This save could not be read. Saving is off so the original stays intact. You can download it here.',
+  'invalid-backup': 'Your current world loaded, but its backup could not be read. Saving is off to protect the original data.',
+  unavailable: 'Browser storage is unavailable. Progress in this session cannot be saved.',
+  'write-failed': 'Could not save. Browser storage is full or unavailable; your last saved data is unchanged.',
+  changed: 'Another tab changed the saved world. Reload before saving again.'
+};
+const saveMessage = () => SAVE_MESSAGES[saveStore.issue] ?? '';
 
 function snapshotWorld() {
   return {
@@ -1262,25 +1271,11 @@ function snapshotWorld() {
   };
 }
 
-function freshWorldState(seed, mode = 'survival', generator = GENERATOR_VERSION) {
-  return {
-    generator, seed, mode, edits: [], slots: slotsOf(), guide: emptyGuide(),
-    activeSlot: 0, player: null, worldTime: FIRST_MORNING, day: 1
-  };
-}
-
 function saveWorld(quiet = false) {
-  if (quiet && unreadableSave) return false;
   lastSaveAt = performance.now();
-  try {
-    localStorage.setItem(SAVE_KEY, encodeSave(snapshotWorld(), previousWorld));
-    unreadableSave = false;
-    if (!quiet) showToast('World saved on this device.');
-    return true;
-  } catch {
-    if (!quiet) showToast('Could not save. Browser storage is full or unavailable.');
-    return false;
-  }
+  const saved = saveStore.canWrite && saveStore.write(snapshotWorld(), previousWorld);
+  if (!quiet) showToast(saved ? 'World saved on this device.' : saveMessage());
+  return saved;
 }
 
 function restoreWorldState(state) {
@@ -1299,8 +1294,7 @@ function restoreWorldState(state) {
   sleepFade.classList.remove('active');
   document.getElementById('survival-hud').classList.toggle('hidden', isCreative());
   world = new VoxelWorld(state.seed, state.edits, state.generator);
-  const packData = state.slots ? { slots: state.slots, overflow: [] } : legacyToSlots(state.inventory, state.hotbar);
-  inventory.splice(0, inventory.length, ...packData.slots.map((slot) => slot && { ...slot }));
+  inventory.splice(0, inventory.length, ...state.slots.map((slot) => slot && { ...slot }));
   for (let i = 0; i < EQUIPMENT_SLOTS; i++) equipment[i] = state.equipment?.[i] ? { ...state.equipment[i] } : null;
   for (const c of state.chests ?? []) if (getBlock(c.x, c.y, c.z) === BLOCK_ID.CHEST) chests.set(cellKey(c.x, c.y, c.z), { ...c, slots: c.slots.map((slot) => slot && { ...slot }) });
   for (const f of state.furnaces ?? []) furnaces.set(furnaceKey(f.x, f.y, f.z), { ...f, slots: f.slots.map((slot) => slot && { ...slot }) });
@@ -1343,7 +1337,7 @@ function restoreWorldState(state) {
     player.onGround = collidesAt(saved.x, saved.y - 0.001, saved.z, PLAYER_RADIUS, height);
     player.submerged = coveredByWater(getBlock, saved.x, saved.y + player.eye, saved.z);
   } else respawnAtCamp();
-  for (const stack of [...packData.overflow, ...(state.pendingItems ?? [])]) {
+  for (const stack of state.pendingItems) {
     const left = insertStack(inventory, stack);
     if (left) dropAtPlayer({ ...stack, count: left });
   }
@@ -1374,9 +1368,10 @@ function openWorldSettings() {
   document.getElementById('world-rules').textContent = `${isCreative() ? 'Creative' : 'Survival'} · Terrain v${world.generator}${bed}`;
   const death = lastDeath ? ` · Last death X ${lastDeath.x}, Z ${lastDeath.z}` : '';
   document.getElementById('world-position').textContent = `X ${Math.floor(player.pos.x)} · Y ${Math.floor(player.pos.y)} · Z ${Math.floor(player.pos.z)} · Camp ${camp}${death}`;
-  worldMessage.textContent = unreadableSave ? 'The stored save could not be read. Autosave is off; choose Save in Pack to overwrite it.' : '';
+  worldMessage.textContent = saveMessage();
   btnRestoreWorld.disabled = !previousWorld;
-  document.getElementById('btn-export-legacy').classList.toggle('hidden', !legacySave);
+  document.getElementById('btn-export-legacy').classList.toggle('hidden', saveStore.legacyRaw === null);
+  document.getElementById('btn-export-save').classList.toggle('hidden', saveStore.recoveryRaw === null);
   worldModal.showModal();
 }
 
@@ -1386,6 +1381,11 @@ function clearWorldConfirmation() {
 }
 
 function confirmWorldChange(next, label, description) {
+  if (!saveStore.canWrite) {
+    clearWorldConfirmation();
+    worldMessage.textContent = saveMessage();
+    return;
+  }
   pendingWorldChange = next;
   confirmDescription.textContent = description;
   btnConfirmWorld.textContent = label;
@@ -1398,15 +1398,12 @@ function replaceCurrentWorld() {
   if (!pendingWorldChange) return;
   const next = pendingWorldChange;
   const current = snapshotWorld();
-  try {
-    // Save both slots together. If the write fails, the current world stays intact.
-    localStorage.setItem(SAVE_KEY, encodeSave(next, current));
-  } catch {
-    worldMessage.textContent = 'Could not back up this world. Your current world is unchanged.';
+  // Save both slots together. If the write fails, the current world stays intact.
+  if (!saveStore.write(next, current)) {
+    worldMessage.textContent = saveMessage();
     return;
   }
   previousWorld = current;
-  unreadableSave = false;
   lastSaveAt = performance.now();
   restoreWorldState(next);
   clearWorldConfirmation();
@@ -1456,14 +1453,21 @@ document.getElementById('btn-copy-seed').addEventListener('click', async () => {
     worldMessage.textContent = 'Seed selected. Use your device’s Copy command.';
   }
 });
-document.getElementById('btn-export-legacy').addEventListener('click', () => {
-  if (!legacySave) return;
-  const url = URL.createObjectURL(new Blob([legacySave], { type: 'application/json' }));
+function downloadSave(raw, filename) {
+  if (raw === null) return;
+  const url = URL.createObjectURL(new Blob([raw], { type: 'application/json' }));
   const link = document.createElement('a');
   link.href = url;
-  link.download = 'terracraft-preset-world-backup.json';
+  link.download = filename;
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+document.getElementById('btn-export-legacy').addEventListener('click', () => {
+  downloadSave(saveStore.legacyRaw, 'terracraft-preset-world-backup.json');
+});
+document.getElementById('btn-export-save').addEventListener('click', () => {
+  downloadSave(saveStore.recoveryRaw, 'terracraft-stored-save.json');
 });
 
 // ============================================================================
@@ -3229,7 +3233,7 @@ function animate(now) {
     drops.update(dt / steps, player.pos, getBlock, collectDrop);
   }
   updateCamera(dt);
-  if (now - lastSaveAt > 20_000 && !unreadableSave) saveWorld(true);
+  if (now - lastSaveAt > 20_000 && saveStore.canWrite) saveWorld(true);
   flushChunkWork();
   drawFrame(dt);
 }
@@ -3244,18 +3248,13 @@ function drawFrame(dt) {
 }
 
 initTextureAtlas();
-let storedWorld = null;
-try {
-  legacySave = localStorage.getItem(LEGACY_SAVE_KEY);
-  const saved = parseSave(localStorage.getItem(SAVE_KEY), isKnownItem);
-  storedWorld = saved.active;
-  previousWorld = saved.previous;
-} catch {
-  unreadableSave = true;
-}
+saveStore = openSaveStore();
+const { active: storedWorld, previous } = saveStore.snapshot;
+previousWorld = previous;
 setTouchUIVisible(coarsePointer.matches);
 restoreWorldState(storedWorld ?? freshWorldState(randomSeed()));
-if (!storedWorld && !unreadableSave) saveWorld(true);
-if (unreadableSave) showToast('Autosave is off. Check World settings for details.');
+if (!storedWorld && saveStore.canWrite) saveWorld(true);
+if (saveStore.issue) showToast('Saving needs attention. See World settings.');
+else if (saveStore.migrated === 'preset') showToast('Original inventory imported. Your preset save is available in World settings.');
 lastFrameTime = lastSaveAt = performance.now();
 requestAnimationFrame(animate);

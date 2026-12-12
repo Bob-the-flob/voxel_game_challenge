@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
+    "version-assets": "node scripts/version-assets.mjs",
     "test": "node --test"
   },
   "dependencies": {

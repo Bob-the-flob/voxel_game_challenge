@@ -50,9 +50,27 @@ Food restores hunger and saturation; being well fed lets you recover health. Inv
 ## Seeds and saves
 
 - Use **World** to view or copy your seed, enter a new one, or generate a random one. Terrain is reproducible for the same seed and generator version. New worlds use terrain v2. Existing v1 worlds keep their original terrain and edits; creating a new world uses v2 even if you enter the same seed.
-- The game saves to this browser while you play and when the tab is hidden. **Save** in Pack saves immediately. Saves include equipment and wear, loose drops, chest and furnace contents, planted crop progress, bed spawn and game mode. Earlier seeded saves migrate into the slot-based inventory.
+- The game saves to this browser while you play and when the tab is hidden. **Save** in Pack saves immediately. Saves include equipment and wear, loose drops, chest and furnace contents, planted crop progress, bed spawn and game mode.
+- Older seeded saves upgrade automatically on load and are written back in the current format. Both the active and previous worlds keep their seed, terrain version, edits and compatible progress. The old storage keys stay intact.
+- If your only save is from the original fixed-map game, your compatible inventory, selected slot, health, hunger and time move to a new seeded camp. The old position and block edits don't map onto seeded terrain. **Download original preset save** in World settings gives you the untouched file.
 - Creating or resetting a world asks for confirmation and keeps the replaced world in one **Restore previous world** slot. Restoring swaps the slots. Saves do not sync between browsers or origins.
-- The earlier fixed-map save cannot be applied to seeded terrain. If present, it stays untouched and can be downloaded from World settings. Original sound effects can be toggled there too.
+- If a stored save is unreadable or from a newer build, the game won't overwrite it. **World** explains why saving is paused and offers a download of the original data.
+
+### Changing the save schema
+
+`save.js` owns the `{ version, active, previous }` envelope and the stable `terracraft_seeded_worlds` key. The save schema version is independent of the terrain generator version. For a schema change:
+
+1. Keep `SAVE_KEY` unchanged. Add a `MIGRATIONS[N]` step from the current schema `N` to `N + 1`, preserving compatible data in both world slots. Update the defaults in `freshWorldState` and validation as needed.
+2. Set `CURRENT_SAVE_VERSION` to `N + 1`. Keep earlier migration steps so users can skip releases. `openSaveStore` writes the upgraded envelope only after it reads successfully.
+3. Test a saved fixture from schema `N` through migration, write-back and reload. Guard newer versions from being overwritten by older clients.
+
+## Deploying updates
+
+GitHub Pages currently serves the source at the root of `main`. After changing the HTML, CSS, root game modules or pinned Three.js dependency, run `npm run version-assets` and commit the regenerated `index.html`. The release hash versions the stylesheet, entry script and local module imports under the same relative project path. `npm run version-assets -- --check` checks for an out-of-date hash.
+
+On page load, the bootstrap briefly checks for newer HTML and retries with a fresh URL if it finds an update. It still starts the game if that check fails. The cache-control meta tag is a browser fallback, not an HTTP cache directive for GitHub Pages. A cached page from before the bootstrap was introduced will pick it up when the browser or CDN next revalidates that page. There is no service worker to update.
+
+For a Vite deployment, publish `dist/` from `npm run build`. Vite produces content-hashed JS and CSS filenames with relative URLs. On hosts that support cache headers, configure `index.html` to revalidate and let the hashed assets be cached long-term.
 
 ## Checks
 
@@ -61,4 +79,4 @@ npm test
 npm run build
 ```
 
-`world.js` handles terrain and voxel queries, and `blocks.js` defines block shapes and directional states. `homestead.js`, `farming.js`, `gear.js`, `inventory.js` and `survival.js` contain the game rules; `save.js` validates snapshots, and `game.js` connects the systems to rendering and controls.
+`world.js` handles terrain and voxel queries, and `blocks.js` defines block shapes and directional states. `homestead.js`, `farming.js`, `gear.js`, `inventory.js` and `survival.js` contain the game rules; `save.js` migrates and validates snapshots, and `game.js` connects the systems to rendering and controls.

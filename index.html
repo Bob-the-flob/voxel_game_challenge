@@ -2,13 +2,38 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
+  <meta http-equiv="Pragma" content="no-cache" />
+  <meta http-equiv="Expires" content="0" />
+  <meta name="terracraft-release" content="3c8039bce359" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#101922" />
   <meta name="description" content="Explore, build, and survive in an endless seeded voxel world." />
   <title>TerraCraft — Voxel Survival</title>
-  <link rel="stylesheet" href="style.css" />
+  <!-- The source URLs below are versioned by npm run version-assets for GitHub Pages. -->
+  <link rel="stylesheet" href="./style.css?v=3c8039bce359" />
   <script type="importmap">
-    { "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js" } }
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+        "./audio.js": "./audio.js?v=3c8039bce359",
+        "./blocks.js": "./blocks.js?v=3c8039bce359",
+        "./drops.js": "./drops.js?v=3c8039bce359",
+        "./effects.js": "./effects.js?v=3c8039bce359",
+        "./farming.js": "./farming.js?v=3c8039bce359",
+        "./feature-art.js": "./feature-art.js?v=3c8039bce359",
+        "./game.js": "./game.js?v=3c8039bce359",
+        "./gear.js": "./gear.js?v=3c8039bce359",
+        "./homestead.js": "./homestead.js?v=3c8039bce359",
+        "./inventory.js": "./inventory.js?v=3c8039bce359",
+        "./items.js": "./items.js?v=3c8039bce359",
+        "./pack-ui.js": "./pack-ui.js?v=3c8039bce359",
+        "./save.js": "./save.js?v=3c8039bce359",
+        "./sky.js": "./sky.js?v=3c8039bce359",
+        "./survival.js": "./survival.js?v=3c8039bce359",
+        "./world.js": "./world.js?v=3c8039bce359"
+      }
+    }
   </script>
 </head>
 <body>
@@ -45,7 +70,7 @@
       <p id="guide-tip"></p>
     </div>
   </aside>
-  <p id="hud-hint">Click to look · WASD to move · Hold left click to mine</p>
+  <p id="hud-hint">Loading TerraCraft…</p>
 
   <div id="touch-controls" class="hidden" aria-label="Touch controls">
     <div id="joystick-zone"><div id="joystick-base"><div id="joystick-knob"></div></div></div>
@@ -152,6 +177,7 @@
             <button id="toggle-audio-btn" class="secondary-btn" type="button" aria-pressed="true">Sound effects: On</button>
             <button id="toggle-touch-btn" class="secondary-btn" type="button" aria-pressed="false">Touch controls: Off</button>
             <button id="btn-export-legacy" class="text-button hidden" type="button">Download original preset save</button>
+            <button id="btn-export-save" class="text-button hidden" type="button">Download stored save for recovery</button>
           </section>
           <form id="world-form" class="world-card">
             <h3>Explore a new world</h3>
@@ -181,6 +207,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="./game.js"></script>
+  <script type="module" src="./bootstrap.js?v=3c8039bce359"></script>
 </body>
 </html>
