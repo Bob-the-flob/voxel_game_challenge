@@ -4,7 +4,7 @@ import { BLOCK_ID as B, GENERATOR_VERSION } from '../world.js';
 import { ITEM_ID as I, RECIPES, miningStats, isKnownItem } from '../items.js';
 import {
   slotsOf, makeStack, insertStack, takeSlot, clickStack, quickMove, loadRecipe,
-  takeCraftResult, matchRecipe, legacyToSlots, newFurnace, quickLoadFurnace, stepFurnace
+  takeCraftResult, matchRecipe, newFurnace, quickLoadFurnace, stepFurnace
 } from '../inventory.js';
 import { attackDamage, canMoveHorizontally, coveredByWater, fallDamage, rayBoxEntry, eatFood, exhaust, tickFood, STANDING_HEIGHT, CROUCH_HEIGHT } from '../survival.js';
 import { encodeSave, parseSave } from '../save.js';
@@ -124,11 +124,10 @@ test('seeded saves preserve slotted gear, loose items, and furnace work; old pac
   assert.deepEqual(saved.active.drops, raw.drops);
   assert.deepEqual(saved.active.furnaces, raw.furnaces);
   assert.equal(saved.previous.guide.logs, 3);
-  const legacy = legacyToSlots(saved.previous.inventory, saved.previous.hotbar);
-  assert.deepEqual(legacy.slots[0], makeStack(I.APPLE, 4));
-  assert.deepEqual(legacy.slots[2], makeStack(B.WOOD, 64));
-  assert.deepEqual(legacy.slots[1], makeStack(B.WOOD, 58));
-  assert.deepEqual(legacy.overflow, []);
+  assert.deepEqual(saved.previous.slots[0], makeStack(I.APPLE, 4));
+  assert.deepEqual(saved.previous.slots[2], makeStack(B.WOOD, 64));
+  assert.deepEqual(saved.previous.slots[1], makeStack(B.WOOD, 58));
+  assert.deepEqual(saved.previous.pendingItems, []);
 });
 
 
