@@ -47,7 +47,7 @@ test('chunk eviction keeps edits on both sides of a seam and discards unedited t
   assert.equal(world.setBlock(-1, 0, 0, B.AIR), false);
 });
 
-test('new seeds provide dry land, standing room, two logs, ore and a traversable grotto', () => {
+test('new seeds provide dry land, standing room, three logs, ore and a traversable grotto', () => {
   for (const seed of ['birch coast', 'north', '0', 'snow-village', 'álpine 62']) {
     const w = new VoxelWorld(seed);
     const { x, y, z } = w.spawn;
@@ -58,6 +58,7 @@ test('new seeds provide dry land, standing room, two logs, ore and a traversable
     const ground = w.column(tree.x, tree.z).height;
     assert.equal(w.getBlock(tree.x, ground + 1, tree.z), B.WOOD);
     assert.equal(w.getBlock(tree.x, ground + 2, tree.z), B.WOOD);
+    assert.equal(w.getBlock(tree.x, ground + 3, tree.z), B.WOOD);
     const counts = new Map();
     for (let du = -2; du <= 2; du++) for (let dv = -2; dv <= 2; dv++) {
       const p = w.site.toWorld(w.site.outcropU + du, 7 + dv);
