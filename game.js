@@ -1,4 +1,10 @@
 import * as THREE from 'three';
+import {
+  BLOCK_ID, CHUNK_SIZE, CHUNK_LAYER, WORLD_HEIGHT, SEA_LEVEL, GENERATOR_VERSION,
+  VoxelWorld, normalizeSeed, randomSeed, chunkCoord, chunkKey, localIndex,
+  isSolidBlock, castVoxelRay, canMeleeAttack, freezeSurface
+} from './world.js';
+import { SAVE_KEY, LEGACY_SAVE_KEY, FIRST_MORNING, emptyGuide, encodeSave, parseSave } from './save.js';
 
 // ============================================================================
 // 1. CONFIGURATION & ASSET-READY TEXTURE HOOKS
@@ -30,16 +36,16 @@ const TEXTURE_ASSET_CONFIG = {
     sapphire_ore: 'sapphire_ore.png',
     workbench_top: 'workbench_top.png',
     workbench_side: 'workbench_side.png',
-    torch: 'torch.png'
+    torch: 'torch.png',
+    bedrock: 'bedrock.png',
+    pine_leaves: 'pine_leaves.png',
+    cactus: 'cactus.png'
   }
 };
 
-const WORLD_X = 48;
-const WORLD_Y = 32;
-const WORLD_Z = 48;
-const CHUNK_SIZE = 16;
-const CHUNKS_X = WORLD_X / CHUNK_SIZE;
-const CHUNKS_Z = WORLD_Z / CHUNK_SIZE;
+const coarsePointer = window.matchMedia('(pointer: coarse)');
+const VIEW_RADIUS = coarsePointer.matches ? 3 : 4;
+const VIEW_DISTANCE = VIEW_RADIUS * CHUNK_SIZE - 2;
 const TILE_SIZE = 16;
 
 const PLAYER_RADIUS = 0.3;
@@ -51,33 +57,10 @@ const GRAVITY = 24.0;
 const JUMP_SPEED = 8.4;
 const REACH_DIST = 6.0;
 const DAY_LENGTH_SECONDS = 240; // 4-minute full day/night cycle
-const SAVE_STORAGE_KEY = 'terracraft_survival_save_v1';
 
 // ============================================================================
 // 2. BLOCK & ITEM REGISTRY
 // ============================================================================
-const BLOCK_ID = {
-  AIR: 0,
-  GRASS: 1,
-  DIRT: 2,
-  STONE: 3,
-  COBBLESTONE: 4,
-  WOOD: 5,
-  PLANKS: 6,
-  LEAVES: 7,
-  SAND: 8,
-  SNOW: 9,
-  WATER: 10,
-  ICE: 11,
-  COAL_ORE: 12,
-  IRON_ORE: 13,
-  GOLD_ORE: 14,
-  RUBY_ORE: 15,
-  SAPPHIRE_ORE: 16,
-  WORKBENCH: 17,
-  TORCH: 18
-};
-
 const ITEM_ID = {
   WOOD_PICKAXE: 101,
   IRON_PICKAXE: 102,
@@ -170,6 +153,18 @@ const BLOCK_DEFS = {
   [BLOCK_ID.TORCH]: {
     name: 'Torch', hardness: 0.1, category: 'torch', drop: BLOCK_ID.TORCH, transparent: true,
     tiles: ['torch', 'torch', 'torch']
+  },
+  [BLOCK_ID.BEDROCK]: {
+    name: 'Bedrock', hardness: Infinity, category: 'stone', drop: null,
+    tiles: ['bedrock', 'bedrock', 'bedrock']
+  },
+  [BLOCK_ID.PINE_LEAVES]: {
+    name: 'Pine Needles', hardness: 0.2, category: 'foliage', drop: null,
+    tiles: ['pine_leaves', 'pine_leaves', 'pine_leaves']
+  },
+  [BLOCK_ID.CACTUS]: {
+    name: 'Cactus', hardness: 0.5, category: 'foliage', drop: BLOCK_ID.CACTUS,
+    tiles: ['cactus', 'cactus', 'cactus']
   }
 };
 
@@ -309,7 +304,16 @@ const canvas = document.getElementById('game-canvas');
 const damageVignette = document.getElementById('damage-vignette');
 const miningBarWrap = document.getElementById('mining-bar-wrap');
 const miningBarFill = document.getElementById('mining-bar-fill');
-const statusPill = document.getElementById('status-pill');
+const dayTimeEl = document.getElementById('day-time');
+const biomeNameEl = document.getElementById('biome-name');
+const headingEl = document.getElementById('heading');
+const hudHintEl = document.getElementById('hud-hint');
+const guideToggle = document.getElementById('guide-toggle');
+const guideBody = document.getElementById('guide-body');
+const guideTitle = document.getElementById('guide-title');
+const guideCount = document.getElementById('guide-count');
+const objectiveList = document.getElementById('objective-list');
+const guideTip = document.getElementById('guide-tip');
 const btnCraftToggle = document.getElementById('btn-craft-toggle');
 const toggleTouchBtn = document.getElementById('toggle-touch-btn');
 const touchControlsEl = document.getElementById('touch-controls');
@@ -327,7 +331,16 @@ const hotbarEl = document.getElementById('hotbar');
 const craftingModal = document.getElementById('crafting-modal');
 const workbenchStatusEl = document.getElementById('workbench-status');
 const btnSaveWorld = document.getElementById('btn-save-world');
-const btnResetWorld = document.getElementById('btn-reset-world');
+const craftFeedback = document.getElementById('craft-feedback');
+const worldModal = document.getElementById('world-modal');
+const worldForm = document.getElementById('world-form');
+const worldInput = document.getElementById('world-seed');
+const worldMessage = document.getElementById('world-message');
+const worldConfirm = document.getElementById('world-confirm');
+const confirmDescription = document.getElementById('confirm-description');
+const btnConfirmWorld = document.getElementById('btn-confirm-world-change');
+const btnRestoreWorld = document.getElementById('btn-restore-world');
+const currentSeedEl = document.getElementById('current-seed');
 const btnCloseCraft = document.getElementById('btn-close-craft');
 const inventoryGridEl = document.getElementById('inventory-grid');
 const recipeListEl = document.getElementById('recipe-list');
@@ -340,25 +353,27 @@ const renderer = new THREE.WebGLRenderer({
   antialias: false,
   powerPreference: 'high-performance'
 });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, coarsePointer.matches ? 1.25 : 1.5));
 renderer.setSize(window.innerWidth, window.innerHeight);
 
 const scene = new THREE.Scene();
 const skyColor = new THREE.Color(0x87ceeb);
 scene.background = skyColor;
-scene.fog = new THREE.Fog(0x87ceeb, 26, 62);
+scene.fog = new THREE.Fog(0x87ceeb, VIEW_DISTANCE * 0.49, VIEW_DISTANCE);
 
-const camera = new THREE.PerspectiveCamera(72, window.innerWidth / window.innerHeight, 0.1, 100);
+const camera = new THREE.PerspectiveCamera(72, window.innerWidth / window.innerHeight, 0.045, VIEW_DISTANCE + 12);
 camera.rotation.order = 'YXZ';
 
 const hemiLight = new THREE.HemisphereLight(0xffffff, 0x5c6450, 0.9);
 scene.add(hemiLight);
 
 const sunLight = new THREE.DirectionalLight(0xfff5e0, 0.8);
-sunLight.position.set(28, 46, 20);
-scene.add(sunLight);
+scene.add(sunLight, sunLight.target);
+const grottoLight = new THREE.PointLight(0x4cd7ff, 26, 16, 1.7);
+grottoLight.visible = false;
+scene.add(grottoLight);
 
-// Dynamic PointLight pool (capped at 6 for smooth 60 FPS on Galaxy Tab A9)
+// Limit the number of per-pixel dynamic lights on all devices.
 const torchLightPool = [];
 for (let i = 0; i < 6; i++) {
   const pl = new THREE.PointLight(0xffaa44, 0, 11, 1.6);
@@ -452,6 +467,17 @@ function paintProceduralTile(ctx, ox, oy, key) {
       break;
     case 'leaves':
       fillBase('#397c2b', '#25581b', '#4f993e', 0.28);
+      break;
+    case 'pine_leaves':
+      fillBase('#285f49', '#1c4838', '#3e7b5a', 0.3);
+      break;
+    case 'cactus':
+      fillBase('#588b3c', '#446f30', '#85ae51', 0.2);
+      ctx.fillStyle = '#d3d7a0';
+      for (let x = 2; x < 16; x += 4) for (let y = 1 + x % 3; y < 16; y += 5) ctx.fillRect(ox + x, oy + y, 1, 1);
+      break;
+    case 'bedrock':
+      fillBase('#3a4049', '#293039', '#525963', 0.31);
       break;
     case 'sand':
       fillBase('#e3d398', '#cbb97b', '#f1e4b3', 0.18);
@@ -670,189 +696,53 @@ function getItemIconCanvas(id) {
 }
 
 // ============================================================================
-// 6. VOXEL WORLD DATA, BIOMES, CAVES & CHUNKED FACE-CULLED MESHING
+// 6. STREAMED VOXEL CHUNKS & FACE-CULLED MESHES
 // ============================================================================
-const baseWorldData = new Uint8Array(WORLD_X * WORLD_Y * WORLD_Z);
-const worldData = new Uint8Array(WORLD_X * WORLD_Y * WORLD_Z);
-const modifiedBlocks = new Map(); // "x,y,z" -> blockId
-const torchPositions = new Set(); // "x,y,z"
+let world;
+let windowCX = NaN, windowCZ = NaN;
+const chunkMeshes = new Map();
+const wantedChunks = new Map();
+const queuedChunks = new Map();
+const dirtyChunks = new Map();
+let torchCacheDirty = true;
+let nearbyTorches = [];
 
-const chunkOpaqueMeshes = new Array(CHUNKS_X * CHUNKS_Z).fill(null);
-const chunkWaterMeshes = new Array(CHUNKS_X * CHUNKS_Z).fill(null);
-const dirtyChunks = new Set();
+const getBlock = (x, y, z) => world.getBlock(x, y, z);
 
-function inBounds(x, y, z) {
-  return x >= 0 && x < WORLD_X && y >= 0 && y < WORLD_Y && z >= 0 && z < WORLD_Z;
-}
-
-function idx3D(x, y, z) {
-  return x + WORLD_X * (z + WORLD_Z * y);
-}
-
-function getBlock(x, y, z) {
-  if (!inBounds(x, y, z)) return BLOCK_ID.AIR;
-  return worldData[idx3D(x, y, z)];
-}
-
-function getBiomeAt(x, z) {
-  const n = Math.sin(x * 0.085 + 0.4) + Math.cos(z * 0.085 - 0.3) + Math.sin((x - z) * 0.05) * 0.6;
-  if (n < -0.55) return 'Desert';
-  if (n > 0.65) return 'Snow';
-  return 'Forest';
-}
-
-function markChunkDirtyAtBlock(x, z) {
-  const cx = Math.floor(x / CHUNK_SIZE);
-  const cz = Math.floor(z / CHUNK_SIZE);
-  const add = (qx, qz) => {
-    if (qx >= 0 && qx < CHUNKS_X && qz >= 0 && qz < CHUNKS_Z) {
-      dirtyChunks.add(qx + qz * CHUNKS_X);
-    }
+function setBlock(x, y, z, id) {
+  const old = getBlock(x, y, z);
+  if (!world.setBlock(x, y, z, id)) return false;
+  const cx = chunkCoord(x), cz = chunkCoord(z);
+  const lx = x - cx * CHUNK_SIZE, lz = z - cz * CHUNK_SIZE;
+  const mark = (a, b) => {
+    const key = chunkKey(a, b);
+    if (chunkMeshes.has(key)) dirtyChunks.set(key, [a, b]);
   };
-  add(cx, cz);
-  if (x % CHUNK_SIZE === 0) add(cx - 1, cz);
-  if (x % CHUNK_SIZE === CHUNK_SIZE - 1) add(cx + 1, cz);
-  if (z % CHUNK_SIZE === 0) add(cx, cz - 1);
-  if (z % CHUNK_SIZE === CHUNK_SIZE - 1) add(cx, cz + 1);
+  mark(cx, cz);
+  if (lx === 0) mark(cx - 1, cz);
+  if (lx === CHUNK_SIZE - 1) mark(cx + 1, cz);
+  if (lz === 0) mark(cx, cz - 1);
+  if (lz === CHUNK_SIZE - 1) mark(cx, cz + 1);
+  if (old === BLOCK_ID.TORCH || id === BLOCK_ID.TORCH) torchCacheDirty = true;
+  return true;
 }
 
-function setBlock(x, y, z, id, recordModification = true) {
-  if (!inBounds(x, y, z)) return;
-  const index = idx3D(x, y, z);
-  const prev = worldData[index];
-  if (prev === id) return;
-
-  worldData[index] = id;
-  const key = `${x},${y},${z}`;
-
-  if (prev === BLOCK_ID.TORCH) torchPositions.delete(key);
-  if (id === BLOCK_ID.TORCH) torchPositions.add(key);
-
-  if (recordModification) {
-    if (baseWorldData[index] === id) {
-      modifiedBlocks.delete(key);
-    } else {
-      modifiedBlocks.set(key, id);
+function refreshNearbyTorches() {
+  if (!torchCacheDirty) return;
+  torchCacheDirty = false;
+  nearbyTorches = [];
+  for (const [key, [cx, cz]] of wantedChunks) {
+    const edits = world.edits.get(key);
+    if (!edits) continue;
+    for (const [i, id] of edits) {
+      if (id !== BLOCK_ID.TORCH) continue;
+      const y = Math.floor(i / CHUNK_LAYER), horizontal = i % CHUNK_LAYER;
+      nearbyTorches.push({ x: cx * CHUNK_SIZE + horizontal % CHUNK_SIZE + 0.5, y: y + 0.6,
+        z: cz * CHUNK_SIZE + Math.floor(horizontal / CHUNK_SIZE) + 0.5 });
     }
   }
-
-  markChunkDirtyAtBlock(x, z);
 }
 
-function generateBaseWorld() {
-  const waterLevel = 8;
-
-  for (let x = 0; x < WORLD_X; x++) {
-    for (let z = 0; z < WORLD_Z; z++) {
-      const biome = getBiomeAt(x, z);
-      const hill =
-        Math.sin(x * 0.16) * 2.2 +
-        Math.cos(z * 0.16) * 2.2 +
-        Math.sin((x + z) * 0.09) * 1.6;
-      const surfaceY = Math.max(5, Math.min(WORLD_Y - 8, Math.round(10 + hill)));
-
-      for (let y = 0; y <= surfaceY; y++) {
-        let block = BLOCK_ID.STONE;
-
-        if (y === 0) {
-          block = BLOCK_ID.STONE;
-        } else if (y === surfaceY) {
-          if (surfaceY <= waterLevel) {
-            block = BLOCK_ID.SAND;
-          } else if (biome === 'Desert') {
-            block = BLOCK_ID.SAND;
-          } else if (biome === 'Snow') {
-            block = BLOCK_ID.SNOW;
-          } else {
-            block = BLOCK_ID.GRASS;
-          }
-        } else if (y >= surfaceY - 2) {
-          block = biome === 'Desert' || surfaceY <= waterLevel ? BLOCK_ID.SAND : BLOCK_ID.DIRT;
-        } else {
-          // Underground ores & crystals
-          const hash = Math.sin(x * 12.9898 + y * 78.233 + z * 37.719) * 43758.5453;
-          const r = hash - Math.floor(hash);
-          if (y <= 5 && r < 0.026) {
-            block = (x + z) % 2 === 0 ? BLOCK_ID.RUBY_ORE : BLOCK_ID.SAPPHIRE_ORE;
-          } else if (y <= 7 && r < 0.048) {
-            block = BLOCK_ID.GOLD_ORE;
-          } else if (y <= 10 && r < 0.085) {
-            block = BLOCK_ID.IRON_ORE;
-          } else if (r < 0.13) {
-            block = BLOCK_ID.COAL_ORE;
-          }
-        }
-
-        // Carve winding underground caves (leaving surface & bedrock intact)
-        if (y >= 2 && y <= surfaceY - 3) {
-          const caveVal =
-            Math.sin(x * 0.24 + y * 0.35) +
-            Math.cos(z * 0.24 - y * 0.3) +
-            Math.sin((x + z) * 0.18);
-          if (caveVal > 1.38) {
-            block = BLOCK_ID.AIR;
-          }
-        }
-
-        baseWorldData[idx3D(x, y, z)] = block;
-      }
-
-      // Surface water basins
-      if (surfaceY < waterLevel) {
-        for (let y = surfaceY + 1; y <= waterLevel; y++) {
-          baseWorldData[idx3D(x, y, z)] = BLOCK_ID.WATER;
-        }
-      }
-    }
-  }
-
-  // Generate Trees (Forest & Snow) and Cacti/Wood Groves (Desert)
-  for (let x = 3; x < WORLD_X - 3; x += 5) {
-    for (let z = 3; z < WORLD_Z - 3; z += 5) {
-      const jitterX = x + ((x * 7 + z * 3) % 3) - 1;
-      const jitterZ = z + ((x * 5 + z * 11) % 3) - 1;
-      if (Math.hypot(jitterX - 24, jitterZ - 24) < 4) continue; // Keep spawn clear
-
-      let groundY = WORLD_Y - 1;
-      while (groundY > 0 && baseWorldData[idx3D(jitterX, groundY, jitterZ)] === BLOCK_ID.AIR) {
-        groundY--;
-      }
-      const topBlock = baseWorldData[idx3D(jitterX, groundY, jitterZ)];
-      const biome = getBiomeAt(jitterX, jitterZ);
-
-      if ((topBlock === BLOCK_ID.GRASS || topBlock === BLOCK_ID.SNOW) && (biome === 'Forest' || biome === 'Snow')) {
-        const trunkH = biome === 'Snow' ? 5 : 4;
-        for (let h = 1; h <= trunkH; h++) {
-          baseWorldData[idx3D(jitterX, groundY + h, jitterZ)] = BLOCK_ID.WOOD;
-        }
-        for (let lx = -2; lx <= 2; lx++) {
-          for (let lz = -2; lz <= 2; lz++) {
-            for (let ly = trunkH - 1; ly <= trunkH + 1; ly++) {
-              if (Math.abs(lx) + Math.abs(lz) + (ly === trunkH + 1 ? 1 : 0) <= 3) {
-                const bx = jitterX + lx;
-                const by = groundY + ly;
-                const bz = jitterZ + lz;
-                if (inBounds(bx, by, bz) && baseWorldData[idx3D(bx, by, bz)] === BLOCK_ID.AIR) {
-                  baseWorldData[idx3D(bx, by, bz)] = BLOCK_ID.LEAVES;
-                }
-              }
-            }
-          }
-        }
-      } else if (topBlock === BLOCK_ID.SAND && biome === 'Desert' && (jitterX + jitterZ) % 2 === 0) {
-        // Desert wood pillar / scrub tree so desert players always have wood access
-        for (let h = 1; h <= 3; h++) {
-          baseWorldData[idx3D(jitterX, groundY + h, jitterZ)] = BLOCK_ID.WOOD;
-        }
-        baseWorldData[idx3D(jitterX, groundY + 4, jitterZ)] = BLOCK_ID.LEAVES;
-      }
-    }
-  }
-
-  worldData.set(baseWorldData);
-}
-
-// Face definitions for chunked face-culling mesh generation
 const FACES = [
   { dir: [0, 1, 0], tileIndex: 0, corners: [[0, 1, 1], [1, 1, 1], [1, 1, 0], [0, 1, 0]] },
   { dir: [0, -1, 0], tileIndex: 2, corners: [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]] },
@@ -863,22 +753,22 @@ const FACES = [
 ];
 
 function buildChunkMesh(cx, cz) {
-  const chunkIdx = cx + cz * CHUNKS_X;
-  const startX = cx * CHUNK_SIZE;
-  const startZ = cz * CHUNK_SIZE;
-
+  const key = chunkKey(cx, cz);
+  const { voxels } = world.getChunk(cx, cz);
+  const east = world.getChunk(cx + 1, cz).voxels;
+  const west = world.getChunk(cx - 1, cz).voxels;
+  const north = world.getChunk(cx, cz - 1).voxels;
+  const south = world.getChunk(cx, cz + 1).voxels;
   const opPos = [], opNorm = [], opUV = [], opIdx = [];
-  let opVerts = 0;
-
   const waPos = [], waNorm = [], waUV = [], waIdx = [];
-  let waVerts = 0;
+  let opVerts = 0, waVerts = 0;
 
-  for (let y = 0; y < WORLD_Y; y++) {
-    for (let z = startZ; z < startZ + CHUNK_SIZE; z++) {
-      for (let x = startX; x < startX + CHUNK_SIZE; x++) {
-        const blockId = getBlock(x, y, z);
+  for (let y = 0; y < WORLD_HEIGHT; y++) {
+    for (let z = 0; z < CHUNK_SIZE; z++) {
+      for (let x = 0; x < CHUNK_SIZE; x++) {
+        const i = localIndex(x, y, z);
+        const blockId = voxels[i];
         if (blockId === BLOCK_ID.AIR) continue;
-
         const def = BLOCK_DEFS[blockId];
         if (!def) continue;
 
@@ -908,13 +798,19 @@ function buildChunkMesh(cx, cz) {
         }
 
         const isWater = blockId === BLOCK_ID.WATER;
+        const lowered = isWater && (y === WORLD_HEIGHT - 1 || voxels[i + CHUNK_LAYER] === BLOCK_ID.AIR);
 
         for (let f = 0; f < 6; f++) {
           const face = FACES[f];
-          const nx = x + face.dir[0];
-          const ny = y + face.dir[1];
-          const nz = z + face.dir[2];
-          const neighbor = getBlock(nx, ny, nz);
+          let neighbor;
+          switch (f) {
+            case 0: neighbor = y === WORLD_HEIGHT - 1 ? BLOCK_ID.AIR : voxels[i + CHUNK_LAYER]; break;
+            case 1: neighbor = y === 0 ? BLOCK_ID.BEDROCK : voxels[i - CHUNK_LAYER]; break;
+            case 2: neighbor = x === CHUNK_SIZE - 1 ? east[i - (CHUNK_SIZE - 1)] : voxels[i + 1]; break;
+            case 3: neighbor = x === 0 ? west[i + CHUNK_SIZE - 1] : voxels[i - 1]; break;
+            case 4: neighbor = z === CHUNK_SIZE - 1 ? south[i - (CHUNK_LAYER - CHUNK_SIZE)] : voxels[i + CHUNK_SIZE]; break;
+            case 5: neighbor = z === 0 ? north[i + CHUNK_LAYER - CHUNK_SIZE] : voxels[i - CHUNK_SIZE]; break;
+          }
 
           // Face culling rules
           if (isWater) {
@@ -927,12 +823,11 @@ function buildChunkMesh(cx, cz) {
 
           const tileKey = def.tiles[face.tileIndex];
           const uv = tileUVMap.get(tileKey);
-          const yTopOffset = isWater && f === 0 ? -0.12 : 0;
 
           if (isWater) {
             for (let c = 0; c < 4; c++) {
               const corner = face.corners[c];
-              waPos.push(x + corner[0], y + corner[1] + (corner[1] === 1 ? yTopOffset : 0), z + corner[2]);
+              waPos.push(x + corner[0], y + corner[1] + (lowered && corner[1] === 1 ? -0.12 : 0), z + corner[2]);
               waNorm.push(face.dir[0], face.dir[1], face.dir[2]);
             }
             waUV.push(uv.uMin, uv.vMin, uv.uMax, uv.vMin, uv.uMax, uv.vMax, uv.uMin, uv.vMax);
@@ -953,63 +848,89 @@ function buildChunkMesh(cx, cz) {
     }
   }
 
-  // Update Opaque Chunk Mesh
-  const opGeo = new THREE.BufferGeometry();
-  opGeo.setAttribute('position', new THREE.Float32BufferAttribute(opPos, 3));
-  opGeo.setAttribute('normal', new THREE.Float32BufferAttribute(opNorm, 3));
-  opGeo.setAttribute('uv', new THREE.Float32BufferAttribute(opUV, 2));
-  opGeo.setIndex(opIdx);
-
-  if (chunkOpaqueMeshes[chunkIdx]) {
-    chunkOpaqueMeshes[chunkIdx].geometry.dispose();
-    chunkOpaqueMeshes[chunkIdx].geometry = opGeo;
-  } else {
-    const mesh = new THREE.Mesh(opGeo, opaqueWorldMaterial);
+  const addMesh = (positions, normals, uvs, indices, material, renderOrder) => {
+    if (!indices.length) return null;
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+    geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    geometry.setIndex(indices);
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.position.set(cx * CHUNK_SIZE, 0, cz * CHUNK_SIZE);
+    mesh.renderOrder = renderOrder;
     scene.add(mesh);
-    chunkOpaqueMeshes[chunkIdx] = mesh;
-  }
-
-  // Update Water Chunk Mesh
-  const waGeo = new THREE.BufferGeometry();
-  waGeo.setAttribute('position', new THREE.Float32BufferAttribute(waPos, 3));
-  waGeo.setAttribute('normal', new THREE.Float32BufferAttribute(waNorm, 3));
-  waGeo.setAttribute('uv', new THREE.Float32BufferAttribute(waUV, 2));
-  waGeo.setIndex(waIdx);
-
-  if (chunkWaterMeshes[chunkIdx]) {
-    chunkWaterMeshes[chunkIdx].geometry.dispose();
-    chunkWaterMeshes[chunkIdx].geometry = waGeo;
-  } else {
-    const wMesh = new THREE.Mesh(waGeo, waterWorldMaterial);
-    wMesh.renderOrder = 1;
-    scene.add(wMesh);
-    chunkWaterMeshes[chunkIdx] = wMesh;
-  }
+    return mesh;
+  };
+  disposeChunkMesh(key);
+  chunkMeshes.set(key, [
+    addMesh(opPos, opNorm, opUV, opIdx, opaqueWorldMaterial, 0),
+    addMesh(waPos, waNorm, waUV, waIdx, waterWorldMaterial, 1)
+  ]);
 }
 
-function rebuildAllChunks() {
-  for (let cz = 0; cz < CHUNKS_Z; cz++) {
-    for (let cx = 0; cx < CHUNKS_X; cx++) {
+function disposeChunkMesh(key) {
+  const meshes = chunkMeshes.get(key);
+  if (!meshes) return;
+  for (const mesh of meshes) {
+    if (!mesh) continue;
+    scene.remove(mesh);
+    mesh.geometry.dispose();
+  }
+  chunkMeshes.delete(key);
+}
+
+function clearChunkWindow() {
+  for (const key of chunkMeshes.keys()) disposeChunkMesh(key);
+  wantedChunks.clear();
+  queuedChunks.clear();
+  dirtyChunks.clear();
+  windowCX = windowCZ = NaN;
+}
+
+function updateChunkWindow() {
+  const cx = chunkCoord(player.pos.x), cz = chunkCoord(player.pos.z);
+  if (cx === windowCX && cz === windowCZ) return;
+  windowCX = cx;
+  windowCZ = cz;
+  const order = [];
+  const viewX = -Math.sin(player.yaw), viewZ = -Math.cos(player.yaw);
+  for (let dz = -VIEW_RADIUS; dz <= VIEW_RADIUS; dz++) for (let dx = -VIEW_RADIUS; dx <= VIEW_RADIUS; dx++) {
+    if (Math.hypot(dx, dz) > VIEW_RADIUS + 0.35) continue;
+    order.push([cx + dx, cz + dz, dx * dx + dz * dz - 0.22 * (dx * viewX + dz * viewZ)]);
+  }
+  order.sort((a, b) => a[2] - b[2]);
+  wantedChunks.clear();
+  queuedChunks.clear();
+  for (const [x, z] of order) {
+    const key = chunkKey(x, z);
+    const coords = [x, z];
+    wantedChunks.set(key, coords);
+    if (!chunkMeshes.has(key)) queuedChunks.set(key, coords);
+  }
+  for (const key of chunkMeshes.keys()) if (!wantedChunks.has(key)) {
+    disposeChunkMesh(key);
+    dirtyChunks.delete(key);
+  }
+  world.prune(cx, cz, VIEW_RADIUS + 1);
+  torchCacheDirty = true;
+}
+
+function flushChunkWork(maxJobs = 3) {
+  const start = performance.now();
+  let jobs = 0;
+  for (const queue of [dirtyChunks, queuedChunks]) {
+    for (const [key, [cx, cz]] of queue) {
+      queue.delete(key);
       buildChunkMesh(cx, cz);
+      if (++jobs >= maxJobs || performance.now() - start > 8) return;
     }
   }
-  dirtyChunks.clear();
-}
-
-function flushDirtyChunks() {
-  if (dirtyChunks.size === 0) return;
-  for (const chunkIdx of dirtyChunks) {
-    const cx = chunkIdx % CHUNKS_X;
-    const cz = Math.floor(chunkIdx / CHUNKS_X);
-    buildChunkMesh(cx, cz);
-  }
-  dirtyChunks.clear();
 }
 
 // Target Block Highlight Wireframe
 const highlightBox = new THREE.LineSegments(
   new THREE.EdgesGeometry(new THREE.BoxGeometry(1.006, 1.006, 1.006)),
-  new THREE.LineBasicMaterial({ color: 0x000000 })
+  new THREE.LineBasicMaterial({ color: 0xfcffd9, transparent: true, opacity: 0.85 })
 );
 highlightBox.visible = false;
 scene.add(highlightBox);
@@ -1018,7 +939,7 @@ scene.add(highlightBox);
 // 7. PLAYER STATE, INVENTORY & HOTBAR
 // ============================================================================
 const player = {
-  pos: new THREE.Vector3(24.5, 16, 24.5),
+  pos: new THREE.Vector3(),
   vel: new THREE.Vector3(0, 0, 0),
   yaw: 0,
   pitch: -0.18,
@@ -1034,24 +955,18 @@ const player = {
 };
 
 const inventory = new Map(); // itemId -> count
-const hotbar = [
-  BLOCK_ID.WORKBENCH,
-  BLOCK_ID.TORCH,
-  BLOCK_ID.PLANKS,
-  BLOCK_ID.COBBLESTONE,
-  ITEM_ID.APPLE,
-  null,
-  null,
-  null,
-  null
-];
+const hotbar = new Array(9).fill(null);
+const START_ITEMS = [[BLOCK_ID.WORKBENCH, 1], [BLOCK_ID.TORCH, 4], [ITEM_ID.APPLE, 4]];
+const isKnownItem = (id) => Number.isInteger(id) && id !== BLOCK_ID.BEDROCK && id !== BLOCK_ID.WATER
+  && (isBlockId(id) || Boolean(ITEM_DEFS[id]));
+let guide = emptyGuide();
 let activeSlot = 0;
 
 function getItemCount(id) {
   return inventory.get(id) || 0;
 }
 
-function addItem(id, amount = 1) {
+function addItem(id, amount = 1, refresh = true) {
   if (!id || amount <= 0) return;
   const prev = getItemCount(id);
   inventory.set(id, prev + amount);
@@ -1063,10 +978,10 @@ function addItem(id, amount = 1) {
       hotbar[emptyIdx] = id;
     }
   }
-  buildHotbar();
+  if (refresh) buildHotbar();
 }
 
-function removeItem(id, amount = 1) {
+function removeItem(id, amount = 1, refresh = true) {
   const prev = getItemCount(id);
   if (prev < amount) return false;
   const next = prev - amount;
@@ -1078,23 +993,16 @@ function removeItem(id, amount = 1) {
   } else {
     inventory.set(id, next);
   }
-  buildHotbar();
+  if (refresh) buildHotbar();
   return true;
-}
-
-function initStartingInventory() {
-  inventory.clear();
-  hotbar.fill(null);
-  addItem(BLOCK_ID.WORKBENCH, 1);
-  addItem(BLOCK_ID.TORCH, 6);
-  addItem(BLOCK_ID.PLANKS, 8);
-  addItem(ITEM_ID.APPLE, 4);
-  activeSlot = 0;
-  buildHotbar();
 }
 
 let toastTimeout = null;
 function showToast(msg) {
+  if (craftingModal.open) {
+    craftFeedback.textContent = msg;
+    return;
+  }
   itemToastEl.textContent = msg;
   itemToastEl.classList.add('visible');
   clearTimeout(toastTimeout);
@@ -1110,6 +1018,8 @@ function updateSurvivalHUD() {
   healthText.textContent = `${Math.ceil(player.health)}/${player.maxHealth}`;
   hungerBarFill.style.width = `${huPct}%`;
   hungerText.textContent = `${Math.ceil(player.hunger)}/${player.maxHunger}`;
+  healthText.setAttribute('aria-label', `Health: ${Math.ceil(player.health)} of ${player.maxHealth}`);
+  hungerText.setAttribute('aria-label', `Hunger: ${Math.ceil(player.hunger)} of ${player.maxHunger}`);
 }
 
 function damagePlayer(amount) {
@@ -1122,8 +1032,7 @@ function damagePlayer(amount) {
     showToast('You fainted! Respawned at camp.');
     player.health = player.maxHealth;
     player.hunger = 14;
-    player.pos.set(24.5, 18, 24.5);
-    player.vel.set(0, 0, 0);
+    respawnAtCamp();
     updateSurvivalHUD();
   }
 }
@@ -1146,6 +1055,10 @@ function buildHotbar() {
     slotBtn.appendChild(keySpan);
 
     const itemId = hotbar[i];
+    const label = itemId ? `${getEntryName(itemId)} ×${getItemCount(itemId)}` : 'Empty';
+    slotBtn.title = label;
+    slotBtn.setAttribute('aria-label', `Slot ${i + 1}: ${label}`);
+    slotBtn.setAttribute('aria-pressed', String(i === activeSlot));
     if (itemId && getItemCount(itemId) > 0) {
       const iconCanvas = getItemIconCanvas(itemId);
       const clone = document.createElement('canvas');
@@ -1164,20 +1077,15 @@ function buildHotbar() {
       e.stopPropagation();
       selectHotbarSlot(i);
     });
-    slotBtn.addEventListener('touchstart', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      showTouchControls();
-      selectHotbarSlot(i);
-    }, { passive: false });
-
     hotbarEl.appendChild(slotBtn);
   }
 }
 
 function selectHotbarSlot(slotIndex) {
+  const focusWasInHotbar = hotbarEl.contains(document.activeElement);
   activeSlot = slotIndex;
   buildHotbar();
+  if (focusWasInHotbar) hotbarEl.children[slotIndex].focus({ preventScroll: true });
   const id = hotbar[activeSlot];
   if (id) {
     showToast(getEntryName(id));
@@ -1187,7 +1095,7 @@ function selectHotbarSlot(slotIndex) {
 // ============================================================================
 // 8. CRAFTING MENU & WORKBENCH PROXIMITY
 // ============================================================================
-let isCraftingOpen = false;
+const isMenuOpen = () => craftingModal.open || worldModal.open;
 
 function hasWorkbenchAccess() {
   if (getItemCount(BLOCK_ID.WORKBENCH) > 0) return true;
@@ -1209,8 +1117,8 @@ function hasWorkbenchAccess() {
 function renderCraftingUI() {
   const wbReady = hasWorkbenchAccess();
   workbenchStatusEl.textContent = wbReady
-    ? 'Workbench Active — All Metal & Magic Recipes Unlocked'
-    : 'Hand Crafting (Place or carry a Workbench for Iron & Staves)';
+    ? 'Workbench ready · Iron tools and staves unlocked'
+    : 'Hand crafting · Carry or place a workbench for advanced recipes';
   workbenchStatusEl.classList.toggle('active', wbReady);
 
   // Backpack Inventory Grid
@@ -1298,15 +1206,21 @@ function renderCraftingUI() {
     const craftBtn = document.createElement('button');
     craftBtn.type = 'button';
     craftBtn.className = 'craft-action-btn';
+    craftBtn.dataset.recipe = rec.id;
     craftBtn.textContent = unlocked ? 'Craft' : 'Need Bench';
     craftBtn.disabled = !(canAfford && unlocked);
 
     craftBtn.addEventListener('click', () => {
-      if (!canAfford || !unlocked) return;
-      for (const c of rec.cost) removeItem(c.id, c.count);
+      if ((rec.needsWorkbench && !hasWorkbenchAccess()) || !rec.cost.every((c) => getItemCount(c.id) >= c.count)) return;
+      for (const c of rec.cost) removeItem(c.id, c.count, false);
       addItem(rec.output, rec.count);
-      showToast(`Crafted ${getEntryName(rec.output)}!`);
+      if (rec.output === ITEM_ID.WOOD_PICKAXE) guide.pickaxe = true;
+      if (rec.output === ITEM_ID.FROST_STAFF) guide.frostStaff = true;
+      renderGuide();
+      showToast(`Crafted ${getEntryName(rec.output)}${rec.count > 1 ? ` ×${rec.count}` : ''}.`);
       renderCraftingUI();
+      const nextButton = recipeListEl.querySelector(`[data-recipe="${rec.id}"]`);
+      (nextButton && !nextButton.disabled ? nextButton : btnCloseCraft).focus({ preventScroll: true });
     });
 
     card.appendChild(left);
@@ -1316,129 +1230,258 @@ function renderCraftingUI() {
 }
 
 function setCraftingOpen(open) {
-  isCraftingOpen = open;
-  craftingModal.classList.toggle('hidden', !open);
-  if (open) {
-    isMiningHeld = false;
-    miningProgress = 0;
-    miningBarWrap.classList.add('hidden');
-    if (document.pointerLockElement === canvas && document.exitPointerLock) {
-      document.exitPointerLock();
-    }
-    renderCraftingUI();
-  }
+  if (!open) return craftingModal.close();
+  if (craftingModal.open || worldModal.open) return;
+  pauseInput();
+  renderCraftingUI();
+  craftFeedback.textContent = 'The world is paused while you craft.';
+  craftingModal.showModal();
 }
 
-btnCraftToggle.addEventListener('click', (e) => {
-  e.stopPropagation();
-  setCraftingOpen(!isCraftingOpen);
-});
-
+btnCraftToggle.addEventListener('click', () => setCraftingOpen(true));
 btnCloseCraft.addEventListener('click', () => setCraftingOpen(false));
 craftingModal.addEventListener('click', (e) => {
   if (e.target === craftingModal) setCraftingOpen(false);
 });
 
 // ============================================================================
-// 9. LOCALSTORAGE WORLD SAVING & LOADING (DIFF-ONLY BLOCKS)
+// 9. FIRST-NIGHT GUIDE & SAFE LOCAL WORLD SAVES
 // ============================================================================
-function saveGameToLocalStorage() {
-  try {
-    const diffObj = {};
-    for (const [k, v] of modifiedBlocks.entries()) {
-      diffObj[k] = v;
-    }
-    const payload = {
-      modifiedBlocks: diffObj,
-      inventory: Array.from(inventory.entries()),
-      hotbar: hotbar,
-      activeSlot,
-      player: {
-        x: player.pos.x,
-        y: player.pos.y,
-        z: player.pos.z,
-        yaw: player.yaw,
-        pitch: player.pitch,
-        health: player.health,
-        hunger: player.hunger
-      },
-      worldTime
-    };
-    localStorage.setItem(SAVE_STORAGE_KEY, JSON.stringify(payload));
-    showToast('World saved!');
-  } catch (err) {
-    showToast('Save failed (storage full)');
-  }
+const COMPASS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+const compass = (angle) => COMPASS[((Math.round(angle / (Math.PI / 4)) % 8) + 8) % 8];
+
+function directionTo(target) {
+  const dx = target.x + 0.5 - player.pos.x, dz = target.z + 0.5 - player.pos.z;
+  const distance = Math.hypot(dx, dz);
+  if (distance < 4) return 'nearby';
+  return `${Math.round(distance)} m ${compass(Math.atan2(dx, -dz))}`;
 }
 
-function loadGameFromLocalStorage() {
+function updateGuideTip() {
+  let text;
+  if (guide.logs < 2) text = touchUIVisible ? 'Aim at a trunk and hold Mine / Hit.' : 'Aim at a trunk and hold left click.';
+  else if (!guide.pickaxe) text = 'Turn one log into planks, then craft a pickaxe.';
+  else if (!guide.torch) text = touchUIVisible ? 'Select a torch, aim at ground and tap Place / Use.' : 'Select a torch, aim at ground and press F or right click.';
+  else if (!guide.frostStaff) text = `Ore outcrop · ${directionTo(world.site.outcrop)}. Bring 2 sapphires, 2 iron and 2 logs.`;
+  else if (!guide.ice) text = `Frostmere shore · ${directionTo(world.site.nearBank)}. Aim low along the lake and use the staff to freeze a trail.`;
+  else if (!guide.grotto) text = `Crystal Grotto · ${directionTo(world.site.cave)}. Cross the lake and follow the blue glow.`;
+  else text = 'The grotto is yours to mine. Explore beyond Frostmere to find new biomes.';
+  if (guideTip.textContent !== text) guideTip.textContent = text;
+}
+
+function renderGuide() {
+  const intro = !guide.pickaxe || guide.logs < 2 || !guide.torch;
+  const rows = intro ? [
+    [`Gather timber${guide.logs < 2 ? ` (${guide.logs}/2)` : ''}`, guide.logs >= 2],
+    ['Craft a wooden pickaxe', guide.pickaxe], ['Light your camp', guide.torch]
+  ] : [
+    ['Craft a frost staff', guide.frostStaff], ['Freeze the lake surface', guide.ice], ['Discover the Crystal Grotto', guide.grotto]
+  ];
+  guideTitle.textContent = intro ? 'First night' : 'Across Frostmere';
+  guideCount.textContent = `${rows.filter(([, done]) => done).length} / ${rows.length}`;
+  const active = rows.findIndex(([, done]) => !done);
+  objectiveList.replaceChildren(...rows.map(([label, done], i) => {
+    const row = document.createElement('li');
+    const marker = document.createElement('span');
+    marker.className = 'quest-marker';
+    marker.setAttribute('aria-hidden', 'true');
+    marker.textContent = done ? '' : String(i + 1);
+    if (done) row.classList.add('quest-done');
+    if (i === active) row.classList.add('quest-active');
+    row.append(marker, document.createTextNode(label));
+    if (done) row.setAttribute('aria-label', `${label} complete`);
+    return row;
+  }));
+  updateGuideTip();
+}
+
+guideToggle.addEventListener('click', () => {
+  const expanded = guideToggle.getAttribute('aria-expanded') === 'true';
+  guideToggle.setAttribute('aria-expanded', String(!expanded));
+  guideBody.hidden = expanded;
+});
+
+let previousWorld = null;
+let pendingWorldChange = null;
+let lastSaveAt = 0;
+let unreadableSave = false;
+let legacySave = null;
+
+function snapshotWorld() {
+  return {
+    generator: GENERATOR_VERSION, seed: world.seed, edits: world.exportEdits(),
+    inventory: Array.from(inventory), hotbar: [...hotbar], activeSlot, guide: { ...guide },
+    player: {
+      x: player.pos.x, y: player.pos.y, z: player.pos.z, yaw: player.yaw, pitch: player.pitch,
+      health: player.health, hunger: player.hunger, hungerTimer: player.hungerTimer, regenTimer: player.regenTimer
+    },
+    worldTime, day
+  };
+}
+
+function freshWorldState(seed) {
+  return {
+    generator: GENERATOR_VERSION, seed, edits: [], inventory: START_ITEMS, guide: emptyGuide(),
+    hotbar: Array.from({ length: 9 }, (_, i) => START_ITEMS[i]?.[0] ?? null),
+    activeSlot: 0, player: null, worldTime: FIRST_MORNING, day: 1
+  };
+}
+
+function saveWorld(quiet = false) {
+  if (quiet && unreadableSave) return false;
+  lastSaveAt = performance.now();
   try {
-    const raw = localStorage.getItem(SAVE_STORAGE_KEY);
-    if (!raw) return false;
-    const data = JSON.parse(raw);
-
-    modifiedBlocks.clear();
-    torchPositions.clear();
-    worldData.set(baseWorldData);
-
-    if (data.modifiedBlocks) {
-      for (const [coordKey, blockId] of Object.entries(data.modifiedBlocks)) {
-        const [x, y, z] = coordKey.split(',').map(Number);
-        if (inBounds(x, y, z)) {
-          worldData[idx3D(x, y, z)] = blockId;
-          modifiedBlocks.set(coordKey, blockId);
-          if (blockId === BLOCK_ID.TORCH) torchPositions.add(coordKey);
-        }
-      }
-    }
-
-    if (Array.isArray(data.inventory)) {
-      inventory.clear();
-      for (const [id, count] of data.inventory) {
-        if (count > 0) inventory.set(Number(id), Number(count));
-      }
-    }
-    if (Array.isArray(data.hotbar) && data.hotbar.length === 9) {
-      for (let i = 0; i < 9; i++) hotbar[i] = data.hotbar[i];
-    }
-    if (typeof data.activeSlot === 'number') activeSlot = data.activeSlot;
-
-    if (data.player) {
-      player.pos.set(data.player.x, data.player.y, data.player.z);
-      player.yaw = data.player.yaw || 0;
-      player.pitch = data.player.pitch || 0;
-      player.health = data.player.health ?? 20;
-      player.hunger = data.player.hunger ?? 20;
-    }
-    if (typeof data.worldTime === 'number') {
-      worldTime = data.worldTime;
-    }
-
-    buildHotbar();
-    updateSurvivalHUD();
+    localStorage.setItem(SAVE_KEY, encodeSave(snapshotWorld(), previousWorld));
+    unreadableSave = false;
+    if (!quiet) showToast('World saved on this device.');
     return true;
-  } catch (err) {
+  } catch {
+    if (!quiet) showToast('Could not save. Browser storage is full or unavailable.');
     return false;
   }
 }
 
-btnSaveWorld.addEventListener('click', () => saveGameToLocalStorage());
-btnResetWorld.addEventListener('click', () => {
-  localStorage.removeItem(SAVE_STORAGE_KEY);
-  modifiedBlocks.clear();
-  torchPositions.clear();
-  worldData.set(baseWorldData);
-  rebuildAllChunks();
-  initStartingInventory();
-  player.pos.set(24.5, 16, 24.5);
+function restoreWorldState(state) {
+  clearChunkWindow();
+  clearProjectiles();
+  clearMobs();
+  world = new VoxelWorld(state.seed, state.edits);
+  inventory.clear();
+  for (const [id, count] of state.inventory) inventory.set(id, count);
+  hotbar.splice(0, hotbar.length, ...state.hotbar);
+  activeSlot = state.activeSlot;
+  guide = { ...state.guide };
+  worldTime = state.worldTime;
+  day = state.day;
+  skyExposure = skyExposureTarget = 1;
+  skyCheckAccum = 1;
+  player.hurtFlash = 0;
+  player.onGround = false;
+  player.inWater = false;
+  staffCooldown = 0;
+  damageVignette.style.opacity = '0';
   player.vel.set(0, 0, 0);
-  player.health = 20;
-  player.hunger = 20;
-  worldTime = 0.28;
+  player.health = state.player?.health ?? player.maxHealth;
+  player.hunger = state.player?.hunger ?? player.maxHunger;
+  player.hungerTimer = state.player?.hungerTimer ?? 0;
+  player.regenTimer = state.player?.regenTimer ?? 0;
+  if (state.player && !collidesAt(state.player.x, state.player.y, state.player.z)) {
+    player.pos.set(state.player.x, state.player.y, state.player.z);
+    player.yaw = state.player.yaw;
+    player.pitch = state.player.pitch;
+  } else {
+    respawnAtCamp();
+  }
+  resetInput();
+  updateCamera();
+  updateChunkWindow();
+  flushChunkWork(2);
+  refreshNearbyTorches();
+  placeGrottoLight();
+  updateDayNightAndLights(0);
+  updateStatusHUD();
+  buildHotbar();
   updateSurvivalHUD();
+  renderGuide();
   spawnInitialMobs();
-  setCraftingOpen(false);
-  showToast('Fresh world generated!');
+}
+
+function openWorldSettings() {
+  if (isMenuOpen()) return;
+  pauseInput();
+  clearWorldConfirmation();
+  currentSeedEl.textContent = world.seed;
+  worldInput.value = '';
+  const camp = directionTo({ x: 0, z: 0 });
+  document.getElementById('world-position').textContent = `X ${Math.floor(player.pos.x)} · Y ${Math.floor(player.pos.y)} · Z ${Math.floor(player.pos.z)} · Camp ${camp}`;
+  worldMessage.textContent = unreadableSave ? 'The stored save could not be read. Autosave is off; choose Save in Craft to overwrite it.' : '';
+  btnRestoreWorld.disabled = !previousWorld;
+  document.getElementById('btn-export-legacy').classList.toggle('hidden', !legacySave);
+  worldModal.showModal();
+}
+
+function clearWorldConfirmation() {
+  pendingWorldChange = null;
+  worldConfirm.classList.add('hidden');
+}
+
+function confirmWorldChange(next, label, description) {
+  pendingWorldChange = next;
+  confirmDescription.textContent = description;
+  btnConfirmWorld.textContent = label;
+  worldConfirm.classList.remove('hidden');
+  document.getElementById('btn-cancel-world-change').focus();
+  worldMessage.textContent = '';
+}
+
+function replaceCurrentWorld() {
+  if (!pendingWorldChange) return;
+  const next = pendingWorldChange;
+  const current = snapshotWorld();
+  try {
+    // Save both slots together. If the write fails, the current world stays intact.
+    localStorage.setItem(SAVE_KEY, encodeSave(next, current));
+  } catch {
+    worldMessage.textContent = 'Could not back up this world. Your current world is unchanged.';
+    return;
+  }
+  previousWorld = current;
+  unreadableSave = false;
+  lastSaveAt = performance.now();
+  restoreWorldState(next);
+  clearWorldConfirmation();
+  worldModal.close();
+  showToast(`World loaded · ${world.seed}`);
+}
+
+btnSaveWorld.addEventListener('click', () => saveWorld());
+document.getElementById('btn-world-toggle').addEventListener('click', openWorldSettings);
+document.getElementById('btn-close-world').addEventListener('click', () => worldModal.close());
+worldModal.addEventListener('click', (e) => { if (e.target === worldModal) worldModal.close(); });
+worldModal.addEventListener('close', clearWorldConfirmation);
+worldForm.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const seed = normalizeSeed(worldInput.value) || randomSeed();
+  confirmWorldChange(freshWorldState(seed), 'Create and replace', `Start “${seed}”? Your current world becomes the one restore slot.`);
+});
+worldInput.addEventListener('input', clearWorldConfirmation);
+document.getElementById('btn-random-seed').addEventListener('click', () => {
+  clearWorldConfirmation();
+  worldInput.value = randomSeed();
+  worldInput.focus();
+});
+document.getElementById('btn-reset-world').addEventListener('click', () => {
+  confirmWorldChange(freshWorldState(world.seed), 'Reset this seed', 'Reset the terrain edits, inventory and progress for this seed? You can restore the current world from the backup slot.');
+});
+btnRestoreWorld.addEventListener('click', () => {
+  if (previousWorld) confirmWorldChange(previousWorld, 'Restore world', `Restore “${previousWorld.seed}” and move the current world into the backup slot?`);
+});
+document.getElementById('btn-cancel-world-change').addEventListener('click', () => {
+  clearWorldConfirmation();
+  worldInput.focus();
+});
+btnConfirmWorld.addEventListener('click', replaceCurrentWorld);
+document.getElementById('btn-copy-seed').addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText(world.seed);
+    worldMessage.textContent = 'Seed copied.';
+  } catch {
+    const selection = window.getSelection();
+    const range = document.createRange();
+    range.selectNodeContents(currentSeedEl);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    worldMessage.textContent = 'Seed selected. Use your device’s Copy command.';
+  }
+});
+document.getElementById('btn-export-legacy').addEventListener('click', () => {
+  if (!legacySave) return;
+  const url = URL.createObjectURL(new Blob([legacySave], { type: 'application/json' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'terracraft-preset-world-backup.json';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 });
 
 // ============================================================================
@@ -1511,54 +1554,46 @@ function createMobMesh(type) {
 }
 
 function findSurfaceY(x, z) {
-  for (let y = WORLD_Y - 2; y >= 1; y--) {
-    const b = getBlock(x, y, z);
-    if (b !== BLOCK_ID.AIR && b !== BLOCK_ID.LEAVES && b !== BLOCK_ID.TORCH) {
-      return y + 1;
-    }
+  for (let y = WORLD_HEIGHT - 1; y >= 0; y--) {
+    const id = getBlock(x, y, z);
+    if (id !== BLOCK_ID.AIR && id !== BLOCK_ID.LEAVES && id !== BLOCK_ID.PINE_LEAVES && id !== BLOCK_ID.TORCH) return y + 1;
   }
-  return 12;
+  return 1;
 }
 
 function spawnMob(type, x, z) {
-  const bx = Math.max(2, Math.min(WORLD_X - 3, Math.floor(x)));
-  const bz = Math.max(2, Math.min(WORLD_Z - 3, Math.floor(z)));
+  const bx = Math.floor(x), bz = Math.floor(z);
   const by = findSurfaceY(bx, bz);
-  if (getBlock(bx, by - 1, bz) === BLOCK_ID.WATER) return;
-
   const isHostile = type === 'zombie' || type === 'skeleton';
+  const height = isHostile ? 1.85 : 1.3;
+  if (!isSolidBlock(getBlock(bx, by - 1, bz)) || collidesAt(bx + 0.5, by, bz + 0.5, 0.24, height)) return;
   const { group, legs } = createMobMesh(type);
   group.position.set(bx + 0.5, by, bz + 0.5);
-
   mobs.push({
-    type,
-    isHostile,
-    group,
-    legs,
-    pos: group.position,
-    vel: new THREE.Vector3(0, 0, 0),
-    yaw: Math.random() * Math.PI * 2,
+    type, isHostile, group, legs, height, pos: group.position,
+    vel: new THREE.Vector3(), yaw: Math.random() * Math.PI * 2,
     hp: isHostile ? 16 : 8,
-    maxHp: isHostile ? 16 : 8,
-    hurtTimer: 0,
-    chillTimer: 0,
-    aiTimer: 1 + Math.random() * 2,
-    attackCooldown: 0,
-    walkPhase: Math.random() * 6
+    hurtTimer: 0, chillTimer: 0, aiTimer: 1 + Math.random() * 2, attackCooldown: 0, walkPhase: Math.random() * 6
   });
 }
 
+function disposeMob(mob) {
+  scene.remove(mob.group);
+  mob.group.traverse((child) => {
+    if (child.isMesh) {
+      child.geometry.dispose();
+      child.material.dispose();
+    }
+  });
+}
+
+function clearMobs() {
+  while (mobs.length) disposeMob(mobs.pop());
+}
+
 function spawnInitialMobs() {
-  while (mobs.length > 0) {
-    const m = mobs.pop();
-    scene.remove(m.group);
-  }
-  const passiveSpots = [
-    ['sheep', 14, 16], ['sheep', 31, 18], ['sheep', 20, 34],
-    ['cow', 16, 30], ['cow', 34, 29], ['cow', 28, 12]
-  ];
-  for (const [type, x, z] of passiveSpots) {
-    spawnMob(type, x, z);
+  for (const [i, [dx, dz]] of [[-6, 6], [10, -6], [-12, -6], [8, 13], [0, -12]].entries()) {
+    spawnMob(i % 2 ? 'cow' : 'sheep', player.pos.x + dx, player.pos.z + dz);
   }
 }
 
@@ -1597,88 +1632,75 @@ function damageMob(mob, amount, knockDir, applyChill = false) {
       addItem(ITEM_ID.COAL, 2);
       showToast('Skeleton defeated! +2 Coal');
     }
-    scene.remove(mob.group);
+    disposeMob(mob);
     const idx = mobs.indexOf(mob);
     if (idx !== -1) mobs.splice(idx, 1);
   }
 }
 
+let staffCooldown = 0;
+const boltGeometry = new THREE.SphereGeometry(0.16, 8, 8);
+const boltMaterials = {
+  fire: new THREE.MeshBasicMaterial({ color: 0xff8e3b }),
+  frost: new THREE.MeshBasicMaterial({ color: 0xa7f4ff })
+};
+
 function fireElementalStaff(element) {
-  const dir = new THREE.Vector3();
-  camera.getWorldDirection(dir);
-
-  const isFire = element === 'fire';
-  const mesh = new THREE.Mesh(
-    new THREE.SphereGeometry(0.2, 8, 8),
-    new THREE.MeshBasicMaterial({ color: isFire ? 0xff6b00 : 0x38bdf8 })
-  );
-  mesh.position.copy(camera.position).addScaledVector(dir, 0.7);
+  if (staffCooldown > 0) return;
+  staffCooldown = 0.35;
+  const dir = lookDirection();
+  const eye = playerEye();
+  const mesh = new THREE.Mesh(boltGeometry, boltMaterials[element]);
+  mesh.position.set(eye.x, eye.y, eye.z);
   scene.add(mesh);
+  projectiles.push({ element, mesh, pos: mesh.position, dir, speed: element === 'fire' ? 18 : 22, life: 2.35 });
+}
 
-  const light = new THREE.PointLight(isFire ? 0xff7722 : 0x38bdf8, isFire ? 2.4 : 1.5, 10);
-  light.position.copy(mesh.position);
-  scene.add(light);
-
-  projectiles.push({
-    element,
-    mesh,
-    light,
-    pos: mesh.position,
-    vel: dir.multiplyScalar(isFire ? 18 : 20),
-    life: 2.2
-  });
+function clearProjectiles() {
+  while (projectiles.length) scene.remove(projectiles.pop().mesh);
 }
 
 function updateProjectiles(dt) {
+  staffCooldown = Math.max(0, staffCooldown - dt);
   for (let i = projectiles.length - 1; i >= 0; i--) {
     const p = projectiles[i];
+    const isFrost = p.element === 'frost';
+    const travel = Math.min(dt, p.life) * p.speed;
     p.life -= dt;
-    p.pos.addScaledVector(p.vel, dt);
-    p.light.position.copy(p.pos);
-
-    const bx = Math.floor(p.pos.x);
-    const by = Math.floor(p.pos.y);
-    const bz = Math.floor(p.pos.z);
-
-    // Frost staff freezes water blocks along flight & impact!
-    if (p.element === 'frost') {
-      for (let dx = -1; dx <= 1; dx++) {
-        for (let dy = -1; dy <= 1; dy++) {
-          for (let dz = -1; dz <= 1; dz++) {
-            if (getBlock(bx + dx, by + dy, bz + dz) === BLOCK_ID.WATER) {
-              setBlock(bx + dx, by + dy, bz + dz, BLOCK_ID.ICE);
-            }
-          }
-        }
-      }
-    }
-
-    let hit = p.life <= 0;
-    const hitBlock = getBlock(bx, by, bz);
-    if (hitBlock !== BLOCK_ID.AIR && hitBlock !== BLOCK_ID.WATER && hitBlock !== BLOCK_ID.TORCH) {
-      hit = true;
-    }
-
-    // Check collision with mobs
+    const wall = castVoxelRay(getBlock, p.pos, p.dir, travel, (id) => isSolidBlock(id) && (!isFrost || id !== BLOCK_ID.ICE));
+    let move = wall?.distance ?? travel;
+    let hitMob = null;
     for (const mob of mobs) {
-      const mobCenter = new THREE.Vector3(mob.pos.x, mob.pos.y + 0.85, mob.pos.z);
-      if (mobCenter.distanceTo(p.pos) < 1.1) {
-        const knock = p.vel.clone().setY(0).normalize();
-        if (p.element === 'fire') {
-          damageMob(mob, 11, knock, false);
-        } else {
-          damageMob(mob, 7, knock, true);
-        }
-        hit = true;
-        break;
+      const mx = mob.pos.x - p.pos.x, my = mob.pos.y + mob.height * 0.55 - p.pos.y, mz = mob.pos.z - p.pos.z;
+      const along = mx * p.dir.x + my * p.dir.y + mz * p.dir.z;
+      const sideSq = mx * mx + my * my + mz * mz - along * along;
+      if (sideSq > 0.6 ** 2) continue;
+      const entry = Math.max(0, along - Math.sqrt(0.6 ** 2 - sideSq));
+      if (along > -0.6 && entry < move) {
+        move = entry;
+        hitMob = mob;
       }
     }
-
-    if (hit) {
+    if (isFrost) {
+      const samples = Math.max(1, Math.ceil(move / 0.5));
+      for (let j = 1; j <= samples; j++) {
+        const t = move * j / samples;
+        freezeSurface(getBlock, (x, y, z, id) => {
+          const changed = setBlock(x, y, z, id);
+          if (changed && !guide.ice && world.isFrostmere(x, z)) {
+            guide.ice = true;
+            renderGuide();
+            showToast('Frostmere is freezing. Follow the ice!');
+          }
+          return changed;
+        }, p.pos.x + p.dir.x * t, p.pos.y + p.dir.y * t, p.pos.z + p.dir.z * t,
+        (x, y, z) => !blockOverlapsPlayer(x, y, z));
+      }
+    }
+    p.pos.addScaledVector(p.dir, move);
+    if (hitMob) damageMob(hitMob, isFrost ? 7 : 11, p.dir.clone().setY(0).normalize(), isFrost);
+    if (hitMob || wall || p.life <= 0) {
       scene.remove(p.mesh);
-      scene.remove(p.light);
-      p.mesh.geometry.dispose();
-      p.mesh.material.dispose();
       projectiles.splice(i, 1);
     }
   }
@@ -1698,16 +1720,8 @@ function updateMobs(dt, isNight) {
     if (!isNight && passiveCount < 7) {
       spawnMob(Math.random() < 0.5 ? 'sheep' : 'cow', sx, sz);
     } else if (isNight && hostileCount < 6) {
-      // Avoid spawning right on top of lit torches
-      let nearTorch = false;
-      for (const tKey of torchPositions) {
-        const [tx, , tz] = tKey.split(',').map(Number);
-        if (Math.hypot(tx - sx, tz - sz) < 7) {
-          nearTorch = true;
-          break;
-        }
-      }
-      if (!nearTorch) {
+      const spawnY = findSurfaceY(Math.floor(sx), Math.floor(sz));
+      if (!nearbyTorches.some(({ x, y, z }) => Math.hypot(x - sx, y - spawnY, z - sz) < 7)) {
         spawnMob(Math.random() < 0.55 ? 'zombie' : 'skeleton', sx, sz);
       }
     }
@@ -1739,16 +1753,25 @@ function updateMobs(dt, isNight) {
     const toPlayerX = player.pos.x - m.pos.x;
     const toPlayerZ = player.pos.z - m.pos.z;
     const distToPlayer = Math.hypot(toPlayerX, toPlayerZ);
+    if (distToPlayer > VIEW_DISTANCE - 3) {
+      disposeMob(m);
+      mobs.splice(i, 1);
+      continue;
+    }
 
     let speed = m.isHostile ? (m.type === 'skeleton' ? 2.6 : 2.9) : 1.4;
     if (m.chillTimer > 0) speed *= 0.42;
 
     if (m.isHostile && distToPlayer < 22) {
       m.yaw = Math.atan2(toPlayerX, toPlayerZ);
-      if (distToPlayer > 1.25) {
+      if (distToPlayer > 1.18) {
         m.vel.x += (Math.sin(m.yaw) * speed - m.vel.x) * Math.min(1, dt * 8);
         m.vel.z += (Math.cos(m.yaw) * speed - m.vel.z) * Math.min(1, dt * 8);
-      } else if (m.attackCooldown <= 0) {
+      } else {
+        m.vel.x *= Math.max(0, 1 - dt * 7);
+        m.vel.z *= Math.max(0, 1 - dt * 7);
+      }
+      if (m.attackCooldown <= 0 && canMeleeAttack(getBlock, m.pos, player.pos)) {
         m.attackCooldown = 1.25;
         damagePlayer(m.type === 'skeleton' ? 3 : 2);
       }
@@ -1765,37 +1788,21 @@ function updateMobs(dt, isNight) {
       m.vel.z += (targetVz - m.vel.z) * Math.min(1, dt * 6);
     }
 
-    // Gravity & simple voxel obstacle step/jump
-    m.vel.y -= GRAVITY * dt;
-
-    const nextX = Math.max(1.5, Math.min(WORLD_X - 1.5, m.pos.x + m.vel.x * dt));
-    const nextZ = Math.max(1.5, Math.min(WORLD_Z - 1.5, m.pos.z + m.vel.z * dt));
-    const footY = Math.floor(m.pos.y + 0.1);
-
-    const blockedAhead =
-      getBlock(Math.floor(nextX), footY, Math.floor(nextZ)) !== BLOCK_ID.AIR &&
-      getBlock(Math.floor(nextX), footY, Math.floor(nextZ)) !== BLOCK_ID.WATER &&
-      getBlock(Math.floor(nextX), footY, Math.floor(nextZ)) !== BLOCK_ID.TORCH;
-
-    if (blockedAhead) {
-      const aboveClear =
-        getBlock(Math.floor(nextX), footY + 1, Math.floor(nextZ)) === BLOCK_ID.AIR &&
-        getBlock(Math.floor(nextX), footY + 2, Math.floor(nextZ)) === BLOCK_ID.AIR;
-      if (aboveClear && m.vel.y <= 0.1) {
-        m.vel.y = 7.4;
-      }
-    } else {
-      m.pos.x = nextX;
-      m.pos.z = nextZ;
-    }
-
+    // Check the whole body so mobs don't walk through overhead walls or floors.
+    const nextX = m.pos.x + m.vel.x * dt, nextZ = m.pos.z + m.vel.z * dt;
+    const blockedX = collidesAt(nextX, m.pos.y, m.pos.z, 0.24, m.height);
+    if (!blockedX) m.pos.x = nextX;
+    const blockedZ = collidesAt(m.pos.x, m.pos.y, nextZ, 0.24, m.height);
+    if (!blockedZ) m.pos.z = nextZ;
+    if ((blockedX || blockedZ) && m.vel.y <= 0 && collidesAt(m.pos.x, m.pos.y - 0.045, m.pos.z, 0.24, m.height)
+      && !collidesAt(nextX, m.pos.y + 1.04, nextZ, 0.24, m.height)) m.vel.y = 7.7;
+    m.vel.y = Math.max(-16, m.vel.y - GRAVITY * dt);
     const nextY = m.pos.y + m.vel.y * dt;
-    const groundBlock = getBlock(Math.floor(m.pos.x), Math.floor(nextY), Math.floor(m.pos.z));
-    if (groundBlock !== BLOCK_ID.AIR && groundBlock !== BLOCK_ID.TORCH && m.vel.y <= 0) {
-      m.pos.y = Math.floor(nextY) + 1;
+    if (collidesAt(m.pos.x, nextY, m.pos.z, 0.24, m.height)) {
+      if (m.vel.y < 0) m.pos.y = Math.floor(m.pos.y);
       m.vel.y = 0;
     } else {
-      m.pos.y = Math.max(1, nextY);
+      m.pos.y = nextY;
     }
 
     m.group.rotation.y = m.yaw;
@@ -1819,46 +1826,44 @@ function updateMobs(dt, isNight) {
 // 11. RAYCASTING, PROGRESSIVE TOOL MINING & BLOCK/ITEM ACTIONS
 // ============================================================================
 const raycaster = new THREE.Raycaster();
-const centerNDC = new THREE.Vector2(0, 0);
 
 let isMiningHeld = false;
 let miningProgress = 0;
 let miningTargetKey = '';
 
+function playerEye() {
+  return { x: player.pos.x, y: player.pos.y + EYE_HEIGHT, z: player.pos.z };
+}
+
+function lookDirection() {
+  const cp = Math.cos(player.pitch);
+  return new THREE.Vector3(-Math.sin(player.yaw) * cp, Math.sin(player.pitch), -Math.cos(player.yaw) * cp);
+}
+
 function getTargetBlockHit() {
-  const validMeshes = chunkOpaqueMeshes.filter(Boolean);
-  if (validMeshes.length === 0) return null;
-
-  raycaster.setFromCamera(centerNDC, camera);
-  raycaster.far = REACH_DIST;
-  const hits = raycaster.intersectObjects(validMeshes, false);
-  if (hits.length === 0) return null;
-
-  const hit = hits[0];
-  const n = hit.face.normal;
-  const breakPos = {
-    x: Math.floor(hit.point.x - n.x * 0.01),
-    y: Math.floor(hit.point.y - n.y * 0.01),
-    z: Math.floor(hit.point.z - n.z * 0.01)
+  const hit = castVoxelRay(getBlock, playerEye(), lookDirection(), REACH_DIST,
+    (id) => id !== BLOCK_ID.AIR && id !== BLOCK_ID.WATER);
+  if (!hit) return null;
+  return {
+    breakPos: hit,
+    placePos: { x: hit.x + hit.normalX, y: hit.y + hit.normalY, z: hit.z + hit.normalZ }
   };
-  const placePos = {
-    x: Math.floor(hit.point.x + n.x * 0.01),
-    y: Math.floor(hit.point.y + n.y * 0.01),
-    z: Math.floor(hit.point.z + n.z * 0.01)
-  };
-  return { breakPos, placePos };
 }
 
 function getTargetMobHit() {
   if (mobs.length === 0) return null;
-  raycaster.setFromCamera(centerNDC, camera);
-  raycaster.far = 4.2;
+  const eye = playerEye(), direction = lookDirection();
+  const blockHit = castVoxelRay(getBlock, eye, direction, 4.2);
+  raycaster.ray.origin.set(eye.x, eye.y, eye.z);
+  raycaster.ray.direction.copy(direction);
+  raycaster.far = blockHit?.distance ?? 4.2;
 
-  let closestMob = null;
-  let closestDist = 4.2;
+  let closestMob = null, closestDist = raycaster.far;
   for (const mob of mobs) {
+    if (mob.pos.distanceToSquared(player.pos) > 6 ** 2) continue;
+    mob.group.updateMatrixWorld(true);
     const hits = raycaster.intersectObjects(mob.group.children, false);
-    if (hits.length > 0 && hits[0].distance < closestDist) {
+    if (hits.length && hits[0].distance < closestDist) {
       closestDist = hits[0].distance;
       closestMob = mob;
     }
@@ -1873,10 +1878,7 @@ function tryAttackMob() {
   const heldId = hotbar[activeSlot];
   const itemDef = heldId ? ITEM_DEFS[heldId] : null;
   const dmg = itemDef && itemDef.damage ? itemDef.damage : 2;
-  const knock = new THREE.Vector3();
-  camera.getWorldDirection(knock);
-  knock.y = 0;
-  knock.normalize();
+  const knock = lookDirection().setY(0).normalize();
 
   damageMob(mob, dmg, knock, false);
   return true;
@@ -1897,7 +1899,7 @@ function getMiningSpeedMultiplier(blockDef) {
 }
 
 function updateMining(dt) {
-  if (!isMiningHeld || isCraftingOpen) {
+  if (!isMiningHeld || isMenuOpen()) {
     miningProgress = 0;
     miningTargetKey = '';
     miningBarWrap.classList.add('hidden');
@@ -1938,9 +1940,13 @@ function updateMining(dt) {
     miningBarWrap.classList.add('hidden');
 
     setBlock(x, y, z, BLOCK_ID.AIR);
+    if (blockId === BLOCK_ID.WOOD && guide.logs < 2) {
+      guide.logs++;
+      renderGuide();
+    }
     if (blockDef.drop) {
       addItem(blockDef.drop, 1);
-    } else if (blockId === BLOCK_ID.LEAVES && Math.random() < 0.25) {
+    } else if ((blockId === BLOCK_ID.LEAVES || blockId === BLOCK_ID.PINE_LEAVES) && Math.random() < 0.25) {
       addItem(ITEM_ID.APPLE, 1);
       showToast('Found a Wild Apple!');
     }
@@ -1963,7 +1969,7 @@ function blockOverlapsPlayer(bx, by, bz) {
 }
 
 function useOrPlaceHeldItem() {
-  if (isCraftingOpen) return;
+  if (isMenuOpen()) return;
   const heldId = hotbar[activeSlot];
   if (!heldId || getItemCount(heldId) <= 0) return;
 
@@ -1992,14 +1998,18 @@ function useOrPlaceHeldItem() {
     const target = getTargetBlockHit();
     if (!target) return;
     const { x, y, z } = target.placePos;
-    if (!inBounds(x, y, z)) return;
+    if (y <= 0 || y >= WORLD_HEIGHT) return;
 
     const existing = getBlock(x, y, z);
     if (existing !== BLOCK_ID.AIR && existing !== BLOCK_ID.WATER) return;
     if (heldId !== BLOCK_ID.TORCH && blockOverlapsPlayer(x, y, z)) return;
 
-    if (removeItem(heldId, 1)) {
-      setBlock(x, y, z, heldId);
+    if (setBlock(x, y, z, heldId)) {
+      removeItem(heldId, 1);
+      if (heldId === BLOCK_ID.TORCH && !guide.torch) {
+        guide.torch = true;
+        renderGuide();
+      }
     }
   }
 }
@@ -2007,15 +2017,21 @@ function useOrPlaceHeldItem() {
 // ============================================================================
 // 12. DAY/NIGHT CYCLE & DYNAMIC TORCH LIGHTING
 // ============================================================================
-let worldTime = 0.28; // Start at crisp morning (0.25 = sunrise, 0.5 = noon, 0.75 = sunset)
+let worldTime = FIRST_MORNING;
+let day = 1;
 let statusUpdateAccum = 0;
+let skyExposure = 1, skyExposureTarget = 1, skyCheckAccum = 1;
 
 const daySky = new THREE.Color(0x87ceeb);
 const sunsetSky = new THREE.Color(0xf97316);
 const nightSky = new THREE.Color(0x0b1021);
 
 function updateDayNightAndLights(dt) {
-  worldTime = (worldTime + dt / DAY_LENGTH_SECONDS) % 1.0;
+  worldTime += dt / DAY_LENGTH_SECONDS;
+  if (worldTime >= 1) {
+    worldTime -= 1;
+    day++;
+  }
 
   // Sun elevation: +1 at noon (0.5), -1 at midnight (0.0 / 1.0)
   const sunAngle = (worldTime - 0.25) * Math.PI * 2;
@@ -2031,13 +2047,26 @@ function updateDayNightAndLights(dt) {
   scene.background.copy(skyColor);
   scene.fog.color.copy(skyColor);
 
-  hemiLight.intensity = 0.16 + daylight * 0.78;
-  sunLight.intensity = 0.08 + daylight * 0.82;
-  sunLight.position.set(
-    24 + Math.cos(sunAngle) * 35,
-    12 + Math.max(4, sunHeight * 42),
-    24 + Math.sin(sunAngle) * 20
-  );
+  skyCheckAccum += dt;
+  if (skyCheckAccum >= 0.2) {
+    skyCheckAccum = 0;
+    skyExposureTarget = 1;
+    const x = Math.floor(player.pos.x), z = Math.floor(player.pos.z);
+    for (let y = Math.floor(player.pos.y + EYE_HEIGHT) + 1; y < WORLD_HEIGHT; y++) {
+      const id = getBlock(x, y, z);
+      if (isSolidBlock(id) && id !== BLOCK_ID.LEAVES && id !== BLOCK_ID.PINE_LEAVES) {
+        skyExposureTarget = 0.23;
+        break;
+      }
+    }
+  }
+  skyExposure += (skyExposureTarget - skyExposure) * (dt > 0 ? Math.min(1, dt * 4) : 1);
+  hemiLight.intensity = (0.16 + daylight * 0.78) * (0.35 + 0.65 * skyExposure);
+  sunLight.intensity = (0.08 + daylight * 0.82) * skyExposure * skyExposure;
+  sunLight.target.position.copy(player.pos);
+  sunLight.position.set(player.pos.x + Math.cos(sunAngle) * 35,
+    player.pos.y + Math.max(4, sunHeight * 42), player.pos.z + Math.sin(sunAngle) * 27);
+  grottoLight.visible = grottoLight.position.distanceToSquared(player.pos) < 22 ** 2;
 
   // Update nearest 6 Torch / Held Torch PointLights
   const lightSources = [];
@@ -2052,26 +2081,26 @@ function updateDayNightAndLights(dt) {
     });
   }
 
-  for (const key of torchPositions) {
-    const [tx, ty, tz] = key.split(',').map(Number);
-    const dx = tx + 0.5 - player.pos.x;
-    const dy = ty + 0.5 - player.pos.y;
-    const dz = tz + 0.5 - player.pos.z;
-    const distSq = dx * dx + dy * dy + dz * dz;
-    if (distSq < 28 * 28) {
-      lightSources.push({ x: tx + 0.5, y: ty + 0.65, z: tz + 0.5, distSq, intensity: 2.3 });
-    }
+  for (const torch of nearbyTorches) {
+    const distSq = (torch.x - player.pos.x) ** 2 + (torch.y - player.pos.y) ** 2 + (torch.z - player.pos.z) ** 2;
+    if (distSq < 28 ** 2) lightSources.push({ ...torch, distSq, intensity: 2.8 });
+  }
+  for (const bolt of projectiles) {
+    const distSq = bolt.pos.distanceToSquared(player.pos);
+    if (distSq < 24 ** 2) lightSources.push({ x: bolt.pos.x, y: bolt.pos.y, z: bolt.pos.z, distSq,
+      intensity: bolt.element === 'fire' ? 2.6 : 1.9, color: bolt.element === 'fire' ? 0xff844d : 0x72e9ff });
   }
 
   lightSources.sort((a, b) => a.distSq - b.distSq);
 
-  const flicker = 0.94 + Math.sin(performance.now() * 0.014) * 0.06;
+  const flicker = 0.94 + Math.sin(worldTime * DAY_LENGTH_SECONDS * 14) * 0.06;
   for (let i = 0; i < torchLightPool.length; i++) {
     const pl = torchLightPool[i];
     if (i < lightSources.length) {
       const src = lightSources[i];
       pl.visible = true;
       pl.position.set(src.x, src.y, src.z);
+      pl.color.setHex(src.color ?? 0xffaa44);
       pl.intensity = src.intensity * flicker;
     } else {
       pl.visible = false;
@@ -2079,19 +2108,28 @@ function updateDayNightAndLights(dt) {
     }
   }
 
-  // Update top HUD status badge twice per second
   statusUpdateAccum += dt;
-  if (statusUpdateAccum >= 0.4) {
+  if (statusUpdateAccum >= 0.3) {
     statusUpdateAccum = 0;
-    const totalMinutes = Math.floor(worldTime * 24 * 60);
-    const hh = String(Math.floor(totalMinutes / 60)).padStart(2, '0');
-    const mm = String(totalMinutes % 60).padStart(2, '0');
-    const biome = getBiomeAt(Math.floor(player.pos.x), Math.floor(player.pos.z));
-    const phase = sunHeight < -0.1 ? 'Night' : 'Day';
-    statusPill.textContent = `${phase} • ${hh}:${mm} • ${biome}`;
+    updateStatusHUD();
   }
-
   return sunHeight < -0.1;
+}
+
+function placeGrottoLight() {
+  const { x, z } = world.site.toWorld(-1, world.site.chamber);
+  grottoLight.position.set(x + 0.5, SEA_LEVEL + 4.8, z + 0.5);
+}
+
+function updateStatusHUD() {
+  const totalMinutes = Math.floor(worldTime * 24 * 60);
+  const hh = String(Math.floor(totalMinutes / 60)).padStart(2, '0');
+  const mm = String(totalMinutes % 60).padStart(2, '0');
+  dayTimeEl.textContent = `Day ${day} · ${hh}:${mm}`;
+  dayTimeEl.classList.toggle('night', totalMinutes >= 19 * 60 || totalMinutes < 5 * 60);
+  biomeNameEl.textContent = world.getBiomeAt(Math.floor(player.pos.x), Math.floor(player.pos.z));
+  headingEl.textContent = compass(-player.yaw);
+  updateGuideTip();
 }
 
 // ============================================================================
@@ -2102,78 +2140,116 @@ const joyInput = { x: 0, y: 0 };
 let touchJumpHeld = false;
 let touchUIVisible = false;
 let userManuallyToggledTouch = false;
+let mouseLookFallback = false;
+let draggingLook = false;
+let pointerLockStartedAt = -Infinity;
+
+function updateControlHints() {
+  hudHintEl.textContent = touchUIVisible ? 'Left stick to move · Drag to look · Hold Mine / Hit'
+    : document.pointerLockElement === canvas ? 'WASD move · Space jump · F use · Esc cursor'
+    : mouseLookFallback ? 'Shift + drag to look · WASD move · F use'
+    : 'Click to look · WASD move · Hold left click to mine';
+  const shortcut = btnCraftToggle.querySelector('kbd');
+  if (shortcut) shortcut.hidden = touchUIVisible;
+}
 
 function setTouchUIVisible(visible) {
   touchUIVisible = visible;
   touchControlsEl.classList.toggle('hidden', !visible);
-  toggleTouchBtn.textContent = visible ? 'Touch UI: On' : 'Touch UI: Off';
+  toggleTouchBtn.textContent = visible ? 'Touch controls: On' : 'Touch controls: Off';
+  toggleTouchBtn.setAttribute('aria-pressed', String(visible));
+  if (!visible) resetInput();
+  updateControlHints();
+  if (world) updateGuideTip();
 }
 
 function showTouchControls() {
-  if (!touchUIVisible && !userManuallyToggledTouch) {
-    setTouchUIVisible(true);
-  }
+  if (!touchUIVisible && !userManuallyToggledTouch) setTouchUIVisible(true);
 }
 
-toggleTouchBtn.addEventListener('click', (e) => {
-  e.stopPropagation();
+toggleTouchBtn.addEventListener('click', () => {
   userManuallyToggledTouch = true;
   setTouchUIVisible(!touchUIVisible);
 });
 
-// Keyboard Controls
+function resetInput() {
+  for (const key of Object.keys(keys)) delete keys[key];
+  touchJumpHeld = draggingLook = isMiningHeld = false;
+  joyTouchId = lookTouchId = null;
+  joyInput.x = joyInput.y = 0;
+  joystickKnob.style.transform = '';
+  for (const button of [btnJump, btnBreak, btnPlace]) button.classList.remove('pressed');
+  miningProgress = 0;
+  miningTargetKey = '';
+  miningBarWrap.classList.add('hidden');
+}
+
+function pauseInput() {
+  resetInput();
+  if (document.pointerLockElement === canvas) document.exitPointerLock?.();
+}
+
 window.addEventListener('keydown', (e) => {
-  if (e.code === 'KeyE') {
+  if (e.ctrlKey || e.metaKey || e.altKey || e.target instanceof HTMLInputElement) return;
+  if (e.code === 'KeyE' && !worldModal.open) {
     e.preventDefault();
-    setCraftingOpen(!isCraftingOpen);
+    if (!e.repeat) setCraftingOpen(!craftingModal.open);
     return;
   }
-
-  if (isCraftingOpen) return;
-
+  if (e.code === 'KeyP' && !craftingModal.open) {
+    e.preventDefault();
+    if (!e.repeat) worldModal.open ? worldModal.close() : openWorldSettings();
+    return;
+  }
+  if (isMenuOpen()) return;
+  if (e.code === 'Space' && e.target instanceof HTMLButtonElement && document.pointerLockElement !== canvas) return;
   keys[e.code] = true;
-
-  if (e.code === 'KeyF') {
-    useOrPlaceHeldItem();
-  }
-
-  if (e.code.startsWith('Digit')) {
-    const num = Number(e.code.slice(5));
-    if (num >= 1 && num <= 9) {
-      selectHotbarSlot(num - 1);
-    }
-  }
+  if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
+  if (e.repeat) return;
+  if (e.code === 'KeyF') useOrPlaceHeldItem();
+  if (/^Digit[1-9]$/.test(e.code)) selectHotbarSlot(Number(e.code.slice(5)) - 1);
 });
 
-window.addEventListener('keyup', (e) => {
-  keys[e.code] = false;
+window.addEventListener('keyup', (e) => { delete keys[e.code]; });
+window.addEventListener('blur', resetInput);
+document.addEventListener('pointerlockchange', () => {
+  if (document.pointerLockElement === canvas) pointerLockStartedAt = performance.now();
+  else resetInput();
+  updateControlHints();
 });
 
-// Desktop Pointer Lock & Mouse Controls
+function unlockFallback() {
+  mouseLookFallback = true;
+  updateControlHints();
+}
+document.addEventListener('pointerlockerror', unlockFallback);
 canvas.addEventListener('click', () => {
-  if (isCraftingOpen) return;
-  if (document.pointerLockElement !== canvas && canvas.requestPointerLock) {
-    canvas.requestPointerLock();
-  }
+  if (isMenuOpen() || document.pointerLockElement === canvas || mouseLookFallback) return;
+  if (!canvas.requestPointerLock) return unlockFallback();
+  try { canvas.requestPointerLock()?.catch(unlockFallback); }
+  catch { unlockFallback(); }
 });
+
+function panView(dx, dy, sensitivity) {
+  player.yaw -= dx * sensitivity;
+  player.pitch = Math.max(-Math.PI / 2 + 0.01, Math.min(Math.PI / 2 - 0.01, player.pitch - dy * sensitivity));
+}
 
 window.addEventListener('mousemove', (e) => {
-  if (isCraftingOpen || document.pointerLockElement !== canvas) return;
-  const sensitivity = 0.0022;
-  player.yaw -= e.movementX * sensitivity;
-  player.pitch = Math.max(-Math.PI / 2 + 0.01, Math.min(Math.PI / 2 - 0.01, player.pitch - e.movementY * sensitivity));
+  if (isMenuOpen() || (document.pointerLockElement !== canvas && !draggingLook)) return;
+  if (draggingLook && !(e.buttons & 1)) { draggingLook = false; return; }
+  // Some browsers report the cursor recentering as a large movement on lock.
+  if (!draggingLook && performance.now() - pointerLockStartedAt < 300
+    && (Math.abs(e.movementX) > innerWidth * 0.33 || Math.abs(e.movementY) > innerHeight * 0.33)) return;
+  panView(e.movementX, e.movementY, 0.0022);
 });
 
-canvas.addEventListener('contextmenu', (e) => {
-  e.preventDefault();
-});
-
+canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 canvas.addEventListener('mousedown', (e) => {
-  if (isCraftingOpen || document.pointerLockElement !== canvas) return;
+  if (isMenuOpen() || (document.pointerLockElement !== canvas && !mouseLookFallback)) return;
   if (e.button === 0) {
-    if (!tryAttackMob()) {
-      isMiningHeld = true;
-    }
+    if (mouseLookFallback && e.shiftKey) draggingLook = true;
+    else if (!tryAttackMob()) isMiningHeld = true;
   } else if (e.button === 2) {
     e.preventDefault();
     useOrPlaceHeldItem();
@@ -2181,10 +2257,13 @@ canvas.addEventListener('mousedown', (e) => {
 });
 
 window.addEventListener('mouseup', (e) => {
-  if (e.button === 0) {
-    isMiningHeld = false;
-  }
+  if (e.button === 0) isMiningHeld = draggingLook = false;
 });
+canvas.addEventListener('wheel', (e) => {
+  if (document.pointerLockElement !== canvas || isMenuOpen()) return;
+  e.preventDefault();
+  if (e.deltaY) selectHotbarSlot((activeSlot + Math.sign(e.deltaY) + hotbar.length) % hotbar.length);
+}, { passive: false });
 
 // Auto-reveal Touch UI on first screen touch
 window.addEventListener('touchstart', () => {
@@ -2256,7 +2335,7 @@ let lastLookX = 0;
 let lastLookY = 0;
 
 canvas.addEventListener('touchstart', (e) => {
-  if (isCraftingOpen) return;
+  if (isMenuOpen()) return;
   e.preventDefault();
   showTouchControls();
   if (lookTouchId === null && e.changedTouches.length > 0) {
@@ -2268,7 +2347,7 @@ canvas.addEventListener('touchstart', (e) => {
 }, { passive: false });
 
 canvas.addEventListener('touchmove', (e) => {
-  if (isCraftingOpen) return;
+  if (isMenuOpen()) return;
   e.preventDefault();
   for (const t of e.changedTouches) {
     if (t.identifier === lookTouchId) {
@@ -2277,9 +2356,7 @@ canvas.addEventListener('touchmove', (e) => {
       lastLookX = t.clientX;
       lastLookY = t.clientY;
 
-      const touchSens = 0.0055;
-      player.yaw -= dx * touchSens;
-      player.pitch = Math.max(-Math.PI / 2 + 0.01, Math.min(Math.PI / 2 - 0.01, player.pitch - dy * touchSens));
+      panView(dx, dy, 0.0055);
       break;
     }
   }
@@ -2340,17 +2417,13 @@ btnPlace.addEventListener('touchcancel', () => btnPlace.classList.remove('presse
 // ============================================================================
 // 14. PLAYER PHYSICS, COLLISION & SURVIVAL TICK
 // ============================================================================
-function isSolidBlock(b) {
-  return b !== BLOCK_ID.AIR && b !== BLOCK_ID.WATER && b !== BLOCK_ID.TORCH;
-}
-
-function collidesAt(px, py, pz) {
-  const minX = Math.floor(px - PLAYER_RADIUS);
-  const maxX = Math.floor(px + PLAYER_RADIUS);
+function collidesAt(px, py, pz, radius = PLAYER_RADIUS, height = PLAYER_HEIGHT) {
+  const minX = Math.floor(px - radius);
+  const maxX = Math.floor(px + radius - 0.000001);
   const minY = Math.floor(py);
-  const maxY = Math.floor(py + PLAYER_HEIGHT - 0.01);
-  const minZ = Math.floor(pz - PLAYER_RADIUS);
-  const maxZ = Math.floor(pz + PLAYER_RADIUS);
+  const maxY = Math.floor(py + height - 0.001);
+  const minZ = Math.floor(pz - radius);
+  const maxZ = Math.floor(pz + radius - 0.000001);
 
   for (let y = minY; y <= maxY; y++) {
     for (let z = minZ; z <= maxZ; z++) {
@@ -2362,159 +2435,150 @@ function collidesAt(px, py, pz) {
   return false;
 }
 
+function respawnAtCamp() {
+  const camp = world.spawn;
+  const openDrySpot = (x, y, z) => isSolidBlock(getBlock(Math.floor(x), y - 1, Math.floor(z)))
+    && getBlock(Math.floor(x), y, Math.floor(z)) !== BLOCK_ID.WATER && !collidesAt(x, y, z);
+  let spot = openDrySpot(camp.x, camp.y, camp.z) ? camp : null;
+  // Camp may have been built over since the player last visited it.
+  for (let r = 0; !spot && r <= 10; r++) {
+    for (let dz = -r; dz <= r && !spot; dz++) for (let dx = -r; dx <= r && !spot; dx++) {
+      if (Math.max(Math.abs(dx), Math.abs(dz)) !== r) continue;
+      const y = findSurfaceY(dx, dz);
+      if (openDrySpot(dx + 0.5, y, dz + 0.5)) spot = { x: dx + 0.5, y, z: dz + 0.5 };
+    }
+  }
+  spot ??= { x: camp.x, y: WORLD_HEIGHT + 1, z: camp.z };
+  player.pos.set(spot.x, spot.y, spot.z);
+  player.vel.set(0, 0, 0);
+  player.yaw = camp.yaw;
+  player.pitch = -0.1;
+  player.onGround = true;
+  player.inWater = false;
+  resetInput();
+}
+
 function updatePlayer(dt) {
   if (player.hurtFlash > 0) {
     player.hurtFlash = Math.max(0, player.hurtFlash - dt);
     if (player.hurtFlash === 0) damageVignette.style.opacity = '0';
   }
-
-  // Hunger & Natural Health Regeneration
-  const isMoving =
-    keys['KeyW'] || keys['KeyS'] || keys['KeyA'] || keys['KeyD'] ||
-    Math.hypot(joyInput.x, joyInput.y) > 0.1;
-
-  player.hungerTimer += dt * (isMoving ? 1.5 : 0.7);
-  if (player.hungerTimer >= 18) {
-    player.hungerTimer = 0;
-    if (player.hunger > 0) {
-      player.hunger = Math.max(0, player.hunger - 1);
-      updateSurvivalHUD();
-    } else {
-      damagePlayer(1);
-    }
-  }
-
-  if (player.hunger >= 16 && player.health < player.maxHealth) {
-    player.regenTimer += dt;
-    if (player.regenTimer >= 4.0) {
-      player.regenTimer = 0;
-      healPlayer(1);
-    }
-  }
-
-  let forwardInput = 0;
-  let rightInput = 0;
-
-  if (!isCraftingOpen) {
-    if (keys['KeyW'] || keys['ArrowUp']) forwardInput += 1;
-    if (keys['KeyS'] || keys['ArrowDown']) forwardInput -= 1;
-    if (keys['KeyD'] || keys['ArrowRight']) rightInput += 1;
-    if (keys['KeyA'] || keys['ArrowLeft']) rightInput -= 1;
-
-    forwardInput -= joyInput.y;
-    rightInput += joyInput.x;
-  }
-
+  let forwardInput = (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0) - joyInput.y;
+  let rightInput = (keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0) + joyInput.x;
   const inputLen = Math.hypot(forwardInput, rightInput);
   if (inputLen > 1) {
     forwardInput /= inputLen;
     rightInput /= inputLen;
   }
-
-  const feetBlock = getBlock(Math.floor(player.pos.x), Math.floor(player.pos.y + 0.3), Math.floor(player.pos.z));
-  player.inWater = feetBlock === BLOCK_ID.WATER;
-
+  player.hungerTimer += dt * (inputLen > 0.1 ? 1.5 : 0.7);
+  if (player.hungerTimer >= 18) {
+    player.hungerTimer = 0;
+    if (player.hunger > 0) {
+      player.hunger--;
+      updateSurvivalHUD();
+    } else damagePlayer(1);
+  }
+  if (player.hunger >= 16 && player.health < player.maxHealth) {
+    player.regenTimer += dt;
+    if (player.regenTimer >= 4) {
+      player.regenTimer = 0;
+      healPlayer(1);
+    }
+  }
+  const footBlock = getBlock(Math.floor(player.pos.x), Math.floor(player.pos.y + 0.24), Math.floor(player.pos.z));
+  player.inWater = footBlock === BLOCK_ID.WATER;
   const speed = player.inWater ? WATER_SPEED : MOVE_SPEED;
-  const sinYaw = Math.sin(player.yaw);
-  const cosYaw = Math.cos(player.yaw);
+  const sinYaw = Math.sin(player.yaw), cosYaw = Math.cos(player.yaw);
+  const nextX = player.pos.x + (-sinYaw * forwardInput + cosYaw * rightInput) * speed * dt;
+  const nextZ = player.pos.z + (-cosYaw * forwardInput - sinYaw * rightInput) * speed * dt;
+  if (!collidesAt(nextX, player.pos.y, player.pos.z)) player.pos.x = nextX;
+  if (!collidesAt(player.pos.x, player.pos.y, nextZ)) player.pos.z = nextZ;
 
-  const moveX = (-sinYaw * forwardInput + cosYaw * rightInput) * speed;
-  const moveZ = (-cosYaw * forwardInput - sinYaw * rightInput) * speed;
-
-  const nextX = player.pos.x + moveX * dt;
-  if (nextX >= PLAYER_RADIUS && nextX <= WORLD_X - PLAYER_RADIUS && !collidesAt(nextX, player.pos.y, player.pos.z)) {
-    player.pos.x = nextX;
-  }
-
-  const nextZ = player.pos.z + moveZ * dt;
-  if (nextZ >= PLAYER_RADIUS && nextZ <= WORLD_Z - PLAYER_RADIUS && !collidesAt(player.pos.x, player.pos.y, nextZ)) {
-    player.pos.z = nextZ;
-  }
-
-  const jumpPressed = !isCraftingOpen && (keys['Space'] || touchJumpHeld);
+  const jumpPressed = keys.Space || touchJumpHeld;
   if (player.inWater) {
     player.vel.y = jumpPressed ? 4.4 : Math.max(-2.2, player.vel.y - GRAVITY * 0.35 * dt);
   } else {
-    if (jumpPressed && player.onGround) {
-      player.vel.y = JUMP_SPEED;
-      player.onGround = false;
-    }
-    player.vel.y -= GRAVITY * dt;
+    if (jumpPressed && player.onGround) player.vel.y = JUMP_SPEED;
+    player.vel.y = Math.max(-16, player.vel.y - GRAVITY * dt);
   }
-
   const nextY = player.pos.y + player.vel.y * dt;
   if (collidesAt(player.pos.x, nextY, player.pos.z)) {
-    if (player.vel.y < 0) {
-      player.pos.y = Math.floor(player.pos.y);
-      player.onGround = true;
-    }
+    player.onGround = player.vel.y < 0;
+    if (player.onGround) player.pos.y = Math.floor(player.pos.y);
     player.vel.y = 0;
   } else {
     player.pos.y = nextY;
     player.onGround = false;
   }
-
-  if (player.pos.y < -8) {
-    player.pos.set(24.5, 18, 24.5);
-    player.vel.set(0, 0, 0);
-  }
-
-  camera.position.set(player.pos.x, player.pos.y + EYE_HEIGHT, player.pos.z);
-  camera.rotation.y = player.yaw;
-  camera.rotation.x = player.pitch;
-
-  const target = getTargetBlockHit();
-  if (target) {
-    highlightBox.position.set(
-      target.breakPos.x + 0.5,
-      target.breakPos.y + 0.5,
-      target.breakPos.z + 0.5
-    );
-    highlightBox.visible = true;
-  } else {
-    highlightBox.visible = false;
+  if (player.pos.y < 0) respawnAtCamp();
+  if (!guide.grotto && world.isGrotto(Math.floor(player.pos.x), player.pos.y, Math.floor(player.pos.z))) {
+    guide.grotto = true;
+    renderGuide();
+    showToast('Discovered the Crystal Grotto!');
   }
 }
 
+function updateCamera() {
+  const { x, y, z } = playerEye();
+  camera.position.set(x, y, z);
+  camera.rotation.y = player.yaw;
+  camera.rotation.x = player.pitch;
+  const target = getTargetBlockHit()?.breakPos;
+  highlightBox.visible = Boolean(target);
+  if (target) highlightBox.position.set(target.x + 0.5, target.y + 0.5, target.z + 0.5);
+}
+
 // ============================================================================
-// 15. RESIZE & MAIN 60 FPS GAME LOOP
+// 15. BOOT, AUTOSAVE & MAIN LOOP
 // ============================================================================
 window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
+  if (world && isMenuOpen()) renderer.render(scene, camera);
 });
 
-window.addEventListener('beforeunload', () => {
-  saveGameToLocalStorage();
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && world) {
+    resetInput();
+    saveWorld(true);
+  }
+  lastFrameTime = performance.now();
 });
+window.addEventListener('pagehide', () => { if (world) saveWorld(true); });
 
 let lastFrameTime = performance.now();
-
 function animate(now) {
   requestAnimationFrame(animate);
-  const dt = Math.min((now - lastFrameTime) / 1000, 0.05);
+  const dt = Math.max(0, Math.min((now - lastFrameTime) / 1000, 0.05));
   lastFrameTime = now;
-
-  const isNight = updateDayNightAndLights(dt);
+  if (document.hidden || isMenuOpen()) return;
   updatePlayer(dt);
+  updateChunkWindow();
+  refreshNearbyTorches();
   updateMining(dt);
   updateProjectiles(dt);
+  const isNight = updateDayNightAndLights(dt);
   updateMobs(dt, isNight);
-  flushDirtyChunks();
-
+  updateCamera();
+  if (now - lastSaveAt > 20_000 && !unreadableSave) saveWorld(true);
+  flushChunkWork();
   renderer.render(scene, camera);
 }
 
-// Initialize World, Save State, Entities & Start Loop
 initTextureAtlas();
-generateBaseWorld();
-const loadedExistingSave = loadGameFromLocalStorage();
-if (!loadedExistingSave) {
-  initStartingInventory();
-  player.pos.set(24.5, findSurfaceY(24, 24) + 1, 24.5);
+let storedWorld = null;
+try {
+  legacySave = localStorage.getItem(LEGACY_SAVE_KEY);
+  const saved = parseSave(localStorage.getItem(SAVE_KEY), isKnownItem);
+  storedWorld = saved.active;
+  previousWorld = saved.previous;
+} catch {
+  unreadableSave = true;
 }
-rebuildAllChunks();
-updateSurvivalHUD();
-spawnInitialMobs();
+setTouchUIVisible(coarsePointer.matches);
+restoreWorldState(storedWorld ?? freshWorldState(randomSeed()));
+if (!storedWorld && !unreadableSave) saveWorld(true);
+if (unreadableSave) showToast('Autosave is off. Check World settings for details.');
+lastFrameTime = lastSaveAt = performance.now();
 requestAnimationFrame(animate);
