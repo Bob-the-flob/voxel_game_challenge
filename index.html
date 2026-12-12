@@ -15,7 +15,8 @@
   <canvas id="game-canvas" aria-label="TerraCraft world"></canvas>
   <div id="damage-vignette" aria-hidden="true"></div>
   <div id="crosshair" aria-hidden="true"></div>
-  <div id="mining-bar-wrap" class="hidden" aria-hidden="true"><div id="mining-bar-fill"></div></div>
+  <div id="aim-meter" class="hidden" aria-hidden="true"><div id="aim-meter-fill"></div></div>
+  <div id="water-tint" aria-hidden="true"></div>
 
   <header id="top-ui">
     <div id="top-left-group">
@@ -27,7 +28,7 @@
     </div>
     <div id="top-buttons">
       <button id="btn-world-toggle" class="hud-button" type="button" aria-haspopup="dialog" title="World settings (P)">World</button>
-      <button id="btn-craft-toggle" class="hud-button hud-button-accent" type="button" aria-haspopup="dialog">Craft <kbd>E</kbd></button>
+      <button id="btn-craft-toggle" class="hud-button hud-button-accent" type="button" aria-haspopup="dialog">Pack <kbd>E</kbd></button>
     </div>
   </header>
 
@@ -47,7 +48,11 @@
   <div id="touch-controls" class="hidden" aria-label="Touch controls">
     <div id="joystick-zone"><div id="joystick-base"><div id="joystick-knob"></div></div></div>
     <div id="action-buttons">
-      <button id="btn-jump" class="touch-btn" type="button">Jump</button>
+      <div class="action-row posture-row">
+        <button id="btn-sneak" class="touch-btn" type="button" aria-pressed="false">Sneak</button>
+        <button id="btn-sprint" class="touch-btn" type="button" aria-pressed="false">Sprint</button>
+        <button id="btn-jump" class="touch-btn" type="button">Jump</button>
+      </div>
       <div class="action-row">
         <button id="btn-break" class="touch-btn btn-break" type="button">Mine / Hit</button>
         <button id="btn-place" class="touch-btn btn-place" type="button">Place / Use</button>
@@ -57,34 +62,61 @@
 
   <div id="item-toast" role="status"></div>
   <div id="survival-hud" aria-label="Player status">
-    <div class="stat-bar-container" title="Health"><svg class="stat-icon health-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 14.5 1.9 8.3C-2.1 4.26 3.6-.86 8 3.85c4.4-4.71 10.1.41 6.1 4.45L8 14.5Z"/></svg><div class="stat-track" aria-hidden="true"><div id="health-bar-fill" class="stat-fill health-fill"></div></div><span id="health-text" class="stat-value" aria-label="Health: 20 of 20">20/20</span></div>
-    <div class="stat-bar-container" title="Hunger"><svg class="stat-icon hunger-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M9.3 1 12 5.3 16 8l-4 2.7L9.3 15 6 11.1 1 8l5-3.1L9.3 1Z"/></svg><div class="stat-track" aria-hidden="true"><div id="hunger-bar-fill" class="stat-fill hunger-fill"></div></div><span id="hunger-text" class="stat-value" aria-label="Hunger: 20 of 20">20/20</span></div>
+    <div id="heart-line" class="vitals-row" role="img" aria-label="Health: 20 of 20"></div>
+    <div id="food-line" class="vitals-row" role="img" aria-label="Hunger: 20 of 20"></div>
+    <div id="air-line" class="hidden" role="img" aria-label="Air"></div>
   </div>
   <div id="hotbar" role="group" aria-label="Item hotbar"></div>
+  <span id="posture-label" class="hidden" aria-live="off"></span>
 
-  <dialog id="crafting-modal" class="game-dialog" aria-labelledby="crafting-title">
+  <dialog id="crafting-modal" class="game-dialog survival-pack" aria-labelledby="crafting-title">
     <div class="dialog-panel">
       <header class="modal-header">
-        <div><span class="eyebrow">GAME PAUSED</span><h2 id="crafting-title">Craft &amp; backpack</h2></div>
+        <div><span class="eyebrow" id="pack-kicker">GAME PAUSED</span><h2 id="crafting-title">Inventory</h2></div>
         <div class="modal-header-actions">
           <button id="btn-save-world" class="secondary-btn" type="button">Save</button>
-          <button id="btn-close-craft" class="close-btn" type="button" aria-label="Close crafting menu" autofocus>×</button>
+          <button id="btn-close-craft" class="close-btn" type="button" aria-label="Close inventory" autofocus>×</button>
         </div>
       </header>
-      <div class="modal-body">
-        <section class="modal-section">
-          <h3>Backpack</h3>
-          <p class="section-hint">Select an item to equip it in your current hotbar slot.</p>
-          <div id="inventory-grid"></div>
+      <div class="pack-body">
+        <section class="pack-main" aria-label="Inventory slots">
+          <div id="craft-station" class="pack-station">
+            <div class="portrait-tile" aria-hidden="true">
+              <svg viewBox="0 0 48 56" shape-rendering="crispEdges"><path fill="#334a48" d="M4 48h40v4H4z"/><path fill="#2a363e" d="M15 34h8v15h-8zm10 0h8v15h-8z"/><path fill="#579191" d="M13 19h22v16H13z"/><path fill="#76ab9c" d="M9 20h6v15H9zm24 0h6v15h-6z"/><path fill="#c28c6a" d="M9 33h6v4H9zm24 0h6v4h-6zM17 6h14v14H17z"/><path fill="#43342d" d="M17 5h14v5H17zm-1 2h3v10h-3z"/><path fill="#252e34" d="M21 12h2v2h-2zm6 0h2v2h-2z"/><path fill="#bbd1a9" d="M26 21h5v2h-5z"/></svg>
+            </div>
+            <div class="station-content">
+              <div class="station-heading"><h3 id="station-title">Hand crafting</h3><span id="station-size">2 × 2</span></div>
+              <div class="station-crafting">
+                <div id="craft-grid" class="slot-grid" aria-label="Crafting ingredients"></div>
+                <svg class="station-arrow" viewBox="0 0 24 16" aria-hidden="true"><path d="M2 8h17m-6-6 6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                <div id="craft-result" aria-label="Crafting output"></div>
+              </div>
+            </div>
+          </div>
+          <div id="furnace-station" class="pack-station hidden">
+            <div class="station-content">
+              <div class="station-heading"><h3>Smelting</h3><span id="furnace-state">Idle</span></div>
+              <div class="furnace-flow">
+                <div id="furnace-input"></div><div id="furnace-fuel"></div>
+                <div class="furnace-gauges"><span>HEAT</span><div><i id="fuel-meter"></i></div><span>PROGRESS</span><div><i id="smelt-meter"></i></div></div>
+                <div id="furnace-output"></div>
+              </div>
+            </div>
+          </div>
+          <div class="pack-title-row"><h3>Backpack</h3><span>27 slots</span></div>
+          <div id="inventory-grid" class="slot-grid pack-grid"></div>
+          <div class="pack-title-row"><h3>Hotbar</h3><span>1–9</span></div>
+          <div id="pack-hotbar" class="slot-grid pack-grid"></div>
+          <div id="carry-row"><span id="carry-stack-icon" aria-hidden="true"></span><span id="carry-label">Tap an item, then tap a slot to move it.</span><button id="btn-split-stack" class="secondary-btn" type="button" aria-pressed="false">Split</button></div>
         </section>
-        <section class="modal-section">
-          <h3>Recipes</h3>
-          <p id="workbench-status" class="wb-badge">Hand crafting</p>
+        <aside id="recipe-book" aria-label="Recipe book">
+          <div class="book-heading"><span class="eyebrow">FIELD RECIPES</span><h3 id="book-title">Recipe book</h3><p id="recipe-help">Choose a recipe to fill the grid.</p></div>
           <div id="recipe-list"></div>
-        </section>
+        </aside>
       </div>
       <p id="craft-feedback" class="dialog-footer" role="status">The world is paused while you craft.</p>
     </div>
+    <div id="pack-cursor" class="hidden" aria-hidden="true"></div>
   </dialog>
 
   <dialog id="world-modal" class="game-dialog world-dialog" aria-labelledby="world-title">
@@ -100,6 +132,7 @@
             <div class="seed-display"><code id="current-seed"></code><button id="btn-copy-seed" type="button" class="secondary-btn">Copy</button></div>
             <p id="world-position" class="section-hint"></p>
             <p class="section-hint">The same seed generates the same landscape. Your block edits and inventory are saved in this browser.</p>
+            <button id="toggle-audio-btn" class="secondary-btn" type="button" aria-pressed="true">Sound effects: On</button>
             <button id="toggle-touch-btn" class="secondary-btn" type="button" aria-pressed="false">Touch controls: Off</button>
             <button id="btn-export-legacy" class="text-button hidden" type="button">Download original preset save</button>
           </section>
