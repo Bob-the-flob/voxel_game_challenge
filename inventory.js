@@ -63,6 +63,14 @@ export function clickStack(slot, cursor, split = false) {
   return [withCount(slot, slot.count + moved), withCount(cursor, cursor.count - moved)];
 }
 
+export function transferStack(source, index, target, start = 0, end = target.length) {
+  const stack = source[index];
+  if (!stack) return 0;
+  const left = insertStack(target, stack, start, end);
+  source[index] = withCount(stack, left);
+  return stack.count - left;
+}
+
 export function quickMove(slots, index) {
   const stack = slots[index];
   if (!stack) return;

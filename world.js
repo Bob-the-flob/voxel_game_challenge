@@ -1,6 +1,9 @@
-// The terrain is a function of (seed, x, z). Only edits are persisted.
-// If the generator changes, bump this version before using it with saved edits.
-export const GENERATOR_VERSION = 1;
+import { BLOCK_ID as B, isBlock, isSolidBlock, FULL_BOX, collisionBox, selectionBox, rayBlockBox } from './blocks.js';
+export { BLOCK_ID, isBlock, isSolidBlock } from './blocks.js';
+
+// Keep the original generator for existing worlds. New seeds use the latest version.
+export const GENERATOR_VERSION = 2;
+export const supportsGenerator = (version) => version === 1 || version === GENERATOR_VERSION;
 export const CHUNK_SIZE = 16;
 export const WORLD_HEIGHT = 64;
 export const CHUNK_LAYER = CHUNK_SIZE * CHUNK_SIZE;
@@ -8,16 +11,6 @@ export const CHUNK_VOLUME = CHUNK_LAYER * WORLD_HEIGHT;
 export const SEA_LEVEL = 21;
 export const MAX_SEED_LENGTH = 48;
 
-export const BLOCK_ID = Object.freeze({
-  AIR: 0, GRASS: 1, DIRT: 2, STONE: 3, COBBLESTONE: 4, WOOD: 5,
-  PLANKS: 6, LEAVES: 7, SAND: 8, SNOW: 9, WATER: 10, ICE: 11,
-  COAL_ORE: 12, IRON_ORE: 13, GOLD_ORE: 14, RUBY_ORE: 15, SAPPHIRE_ORE: 16,
-  WORKBENCH: 17, TORCH: 18, BEDROCK: 19, PINE_LEAVES: 20, CACTUS: 21, FURNACE: 22
-});
-const B = BLOCK_ID;
-const BLOCK_IDS = new Set(Object.values(B));
-export const isBlock = (id) => BLOCK_IDS.has(id);
-export const isSolidBlock = (id) => id !== B.AIR && id !== B.WATER && id !== B.TORCH;
 export const chunkCoord = (n) => Math.floor(n / CHUNK_SIZE);
 export const chunkKey = (cx, cz) => `${cx},${cz}`;
 export const localIndex = (lx, y, lz) => lx + lz * CHUNK_SIZE + y * CHUNK_LAYER;
@@ -116,12 +109,17 @@ function isCave(seed, x, y, z, nearSurface) {
     || (a > 0.7 && b > 0.59);
 }
 
-function stoneAt(seed, x, y, z) {
+function stoneAt(seed, x, y, z, generator) {
   const roll = hashAt(seed ^ 1810, x, y, z);
   if (y <= 13 && roll < 0.019) return roll < 0.0095 ? B.RUBY_ORE : B.SAPPHIRE_ORE;
   if (y <= 18 && roll < 0.034) return B.GOLD_ORE;
   if (y <= 29 && roll < 0.073) return B.IRON_ORE;
-  return roll < 0.124 ? B.COAL_ORE : B.STONE;
+  if (roll < 0.124) return B.COAL_ORE;
+  if (generator >= 2) {
+    if (y <= 13 && roll < 0.1295) return B.DIAMOND_ORE;
+    if (y <= 27 && roll >= 0.13 && roll < 0.163) return B.GRAVEL;
+  }
+  return B.STONE;
 }
 
 const OUTCROP_TOP = new Map([
@@ -134,9 +132,11 @@ const GROTTO_ORES = new Map([
 ]);
 
 export class VoxelWorld {
-  constructor(seed, edits = []) {
+  constructor(seed, edits = [], generator = GENERATOR_VERSION) {
     this.seed = normalizeSeed(seed);
     if (!this.seed) throw new Error('A seed is required');
+    if (!supportsGenerator(generator)) throw new Error('Unsupported terrain generator');
+    this.generator = generator;
     this.hash = hashSeed(this.seed);
     this.site = makeFrostmere(this.hash);
     this.chunks = new Map();
@@ -212,7 +212,7 @@ export class VoxelWorld {
           const canCarve = y >= 3 && y <= height - (col.camp < 9 || col.lake < 1.2 ? 5 : 0)
             && (y < height - 2 || (col.grottoHill === 0 && height > SEA_LEVEL + 4));
           if (canCarve && isCave(this.hash, x, y, z, y >= height - 2)) continue;
-          base[i] = y === height ? surface : y >= height - 2 ? subsoil : stoneAt(this.hash, x, y, z);
+          base[i] = y === height ? surface : y >= height - 2 ? subsoil : stoneAt(this.hash, x, y, z, this.generator);
         }
         for (let y = height + 1; y <= SEA_LEVEL; y++) base[localIndex(lx, y, lz)] = B.WATER;
 
@@ -289,6 +289,17 @@ export class VoxelWorld {
         plant(x, z, this.column(x, z), height, false);
       }
     }
+    if (this.generator >= 2) {
+      for (let lz = 0; lz < CHUNK_SIZE; lz++) for (let lx = 0; lx < CHUNK_SIZE; lx++) {
+        const x = startX + lx, z = startZ + lz;
+        const { height, surface, camp, u, v } = this.column(x, z);
+        if (surface !== B.GRASS || height <= SEA_LEVEL) continue;
+        const starter = (Math.abs(u) === 3 && v === 2) || (u === 2 && v === -2);
+        if (!starter && (camp < 5 || hashAt(this.hash ^ 1721, x, 4, z) > 0.15)) continue;
+        const index = localIndex(lx, height + 1, lz);
+        if (base[index] === B.AIR) base[index] = B.TALL_GRASS;
+      }
+    }
     return base;
   }
 
@@ -346,10 +357,11 @@ export class VoxelWorld {
 
 // Grid traversal is independent of the rendered meshes (including during chunk loading).
 // direction must be a unit vector so the returned distance is in blocks.
-export function castVoxelRay(read, origin, direction, maxDistance, blocksRay = isSolidBlock) {
+export function castVoxelRay(read, origin, direction, maxDistance, blocksRay = isSolidBlock, picking = false) {
   let x = Math.floor(origin.x), y = Math.floor(origin.y), z = Math.floor(origin.z);
   const { x: dx, y: dy, z: dz } = direction;
   const sx = Math.sign(dx), sy = Math.sign(dy), sz = Math.sign(dz);
+  if (!sx && !sy && !sz) return null;
   const tx = sx === 0 ? Infinity : Math.abs(1 / dx);
   const ty = sy === 0 ? Infinity : Math.abs(1 / dy);
   const tz = sz === 0 ? Infinity : Math.abs(1 / dz);
@@ -359,7 +371,14 @@ export function castVoxelRay(read, origin, direction, maxDistance, blocksRay = i
   let distance = 0, normalX = 0, normalY = 0, normalZ = 0;
   while (distance <= maxDistance) {
     const id = read(x, y, z);
-    if (blocksRay(id)) return { x, y, z, id, distance, normalX, normalY, normalZ };
+    if (blocksRay(id)) {
+      const box = picking ? selectionBox(id) : collisionBox(id);
+      if (box === FULL_BOX) return { x, y, z, id, distance, normalX, normalY, normalZ };
+      if (box) {
+        const hit = rayBlockBox(origin, direction, maxDistance, x, y, z, box);
+        if (hit && hit.distance >= distance - 1e-8) return { x, y, z, id, ...hit };
+      }
+    }
     if (nx <= ny && nx <= nz) {
       distance = nx; nx += tx; x += sx;
       normalX = -sx; normalY = 0; normalZ = 0;

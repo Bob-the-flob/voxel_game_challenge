@@ -1,4 +1,4 @@
-import { BLOCK_ID, isSolidBlock } from './world.js';
+import { BLOCK_ID, collisionBox, boxOverlapsPlayer } from './blocks.js';
 
 export const STANDING_HEIGHT = 1.8;
 export const CROUCH_HEIGHT = 1.5;
@@ -19,9 +19,37 @@ export function overlapsVoxel(read, px, py, pz, radius = PLAYER_RADIUS, height =
   const minZ = Math.floor(pz - radius + 1e-6), maxZ = Math.floor(pz + radius - 1e-6);
   const minY = Math.floor(py + 1e-6), maxY = Math.floor(py + height - 1e-6);
   for (let y = minY; y <= maxY; y++) for (let z = minZ; z <= maxZ; z++) for (let x = minX; x <= maxX; x++) {
-    if (isSolidBlock(read(x, y, z))) return true;
+    if (boxOverlapsPlayer(collisionBox(read(x, y, z)), x, y, z, px, py, pz, radius, height)) return true;
   }
   return false;
+}
+
+// Sweep the feet vertically, stopping at the exact surface height of beds/slabs.
+export function sweepVertical(read, px, y, pz, goalY, radius = PLAYER_RADIUS, height = STANDING_HEIGHT) {
+  const down = goalY < y;
+  if (goalY === y) return null;
+  const start = down ? y : y + height;
+  const end = down ? goalY : goalY + height;
+  const minX = Math.floor(px - radius + 1e-6), maxX = Math.floor(px + radius - 1e-6);
+  const minZ = Math.floor(pz - radius + 1e-6), maxZ = Math.floor(pz + radius - 1e-6);
+  const minY = Math.floor(Math.min(start, end) - 1e-6), maxY = Math.floor(Math.max(start, end) + 1e-6);
+  let stop = null;
+  for (let by = minY; by <= maxY; by++) for (let bz = minZ; bz <= maxZ; bz++) for (let bx = minX; bx <= maxX; bx++) {
+    const box = collisionBox(read(bx, by, bz));
+    if (!box || bx + box[0] >= px + radius - 1e-6 || bx + box[3] <= px - radius + 1e-6
+      || bz + box[2] >= pz + radius - 1e-6 || bz + box[5] <= pz - radius + 1e-6) continue;
+    const plane = by + box[down ? 4 : 1];
+    if (down && plane <= start + 1e-6 && plane >= end && (stop === null || plane > stop)) stop = plane;
+    if (!down && plane >= start - 1e-6 && plane <= end && (stop === null || plane < stop)) stop = plane;
+  }
+  return stop === null ? null : stop - (down ? 0 : height);
+}
+
+export function shortStep(read, x, y, z, radius, height, rise = 0.6) {
+  const above = y + rise;
+  if (overlapsVoxel(read, x, above, z, radius, height)) return null;
+  const top = sweepVertical(read, x, above, z, y, radius, height);
+  return top !== null && top > y + 1e-5 ? top : null;
 }
 
 export function coveredByWater(read, px, py, pz) {

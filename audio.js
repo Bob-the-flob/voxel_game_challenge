@@ -71,7 +71,7 @@ export class SurvivalAudio {
   play(kind, surface = 'dirt') {
     if (!this.enabled || this.context?.state !== 'running') return;
     const t = this.context.currentTime;
-    const grit = { stone: 1050, wood: 430, foliage: 2250, dirt: 560, sand: 1490, liquid: 750, ice: 1810 }[surface] ?? 700;
+    const grit = { stone: 1050, wood: 430, foliage: 2250, dirt: 560, sand: 1490, liquid: 750, ice: 1810, cloth: 320, glass: 2730, gravel: 1250 }[surface] ?? 700;
     const pitch = 0.9 + Math.random() * 0.2;
     if (kind === 'step' || kind === 'land') {
       this.burst(t, kind === 'land' ? 0.17 : 0.105, grit * pitch, kind === 'land' ? 0.32 : 0.2);
@@ -101,6 +101,18 @@ export class SurvivalAudio {
     } else if (kind === 'bow') {
       this.burst(t, 0.10, 1150 * pitch, 0.17);
       this.tone(t, 0.15, 300 * pitch, 128, 0.07, 'triangle');
+    } else if (kind === 'shield') {
+      this.burst(t, 0.13, 2130, 0.31);
+      this.tone(t, 0.15, 361, 208, 0.15, 'triangle');
+    } else if (kind === 'door' || kind === 'chest') {
+      this.burst(t, 0.075, 510, 0.25);
+      this.burst(t + 0.09, 0.055, kind === 'chest' ? 850 : 1140, 0.18);
+    } else if (kind === 'splash') {
+      this.burst(t, 0.21, 1410 * pitch, 0.29, 'lowpass');
+      this.tone(t + 0.05, 0.13, 160, 260, 0.06);
+    } else if (kind === 'sleep') {
+      this.tone(t, 0.38, 523, 523, 0.075);
+      this.tone(t + 0.15, 0.44, 349, 349, 0.07);
     } else if (kind === 'cast') {
       this.tone(t, 0.22, 240 * pitch, 490 * pitch, 0.11, 'triangle');
       this.burst(t, 0.24, 1060, 0.25);
