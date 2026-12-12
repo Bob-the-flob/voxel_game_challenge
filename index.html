@@ -15,6 +15,8 @@
   <canvas id="game-canvas" aria-label="TerraCraft world"></canvas>
   <div id="damage-vignette" aria-hidden="true"></div>
   <div id="crosshair" aria-hidden="true"></div>
+  <span id="target-label" class="hidden" aria-hidden="true"></span>
+  <div id="sleep-fade" class="hidden" role="status"><span>Resting until dawn</span></div>
   <div id="aim-meter" class="hidden" aria-hidden="true"><div id="aim-meter-fill"></div></div>
   <div id="water-tint" aria-hidden="true"></div>
 
@@ -62,6 +64,7 @@
 
   <div id="item-toast" role="status"></div>
   <div id="survival-hud" aria-label="Player status">
+    <div id="armor-line" class="hidden" role="img" aria-label="Armor"></div>
     <div id="heart-line" class="vitals-row" role="img" aria-label="Health: 20 of 20"></div>
     <div id="food-line" class="vitals-row" role="img" aria-label="Hunger: 20 of 20"></div>
     <div id="air-line" class="hidden" role="img" aria-label="Air"></div>
@@ -103,6 +106,15 @@
               </div>
             </div>
           </div>
+          <div id="chest-station" class="pack-station chest-station hidden">
+            <div class="station-heading"><h3>Chest storage</h3><span id="chest-usage">0 / 27 slots</span></div>
+            <div id="chest-grid" class="slot-grid pack-grid" aria-label="Chest slots"></div>
+          </div>
+          <div id="creative-station" class="pack-station creative-station hidden">
+            <div><h3>Build without limits</h3><p class="section-hint">Browse the catalog to fill your hotbar. Double-tap Jump to fly; Sneak descends.</p></div>
+          </div>
+          <div class="pack-title-row"><h3>Equipment</h3><span>Armor &amp; shield</span></div>
+          <div id="equipment-grid" class="slot-grid" aria-label="Equipment slots"></div>
           <div class="pack-title-row"><h3>Backpack</h3><span>27 slots</span></div>
           <div id="inventory-grid" class="slot-grid pack-grid"></div>
           <div class="pack-title-row"><h3>Hotbar</h3><span>1–9</span></div>
@@ -111,6 +123,10 @@
         </section>
         <aside id="recipe-book" aria-label="Recipe book">
           <div class="book-heading"><span class="eyebrow">FIELD RECIPES</span><h3 id="book-title">Recipe book</h3><p id="recipe-help">Choose a recipe to fill the grid.</p></div>
+          <div class="book-controls">
+            <input id="recipe-search" type="search" placeholder="Find a recipe…" aria-label="Search recipe book or catalog" autocomplete="off" />
+            <label id="craftable-control"><input id="show-craftable" type="checkbox" /> Can craft</label>
+          </div>
           <div id="recipe-list"></div>
         </aside>
       </div>
@@ -131,6 +147,7 @@
             <h3>Current seed</h3>
             <div class="seed-display"><code id="current-seed"></code><button id="btn-copy-seed" type="button" class="secondary-btn">Copy</button></div>
             <p id="world-position" class="section-hint"></p>
+            <p id="world-rules" class="section-hint"></p>
             <p class="section-hint">The same seed generates the same landscape. Your block edits and inventory are saved in this browser.</p>
             <button id="toggle-audio-btn" class="secondary-btn" type="button" aria-pressed="true">Sound effects: On</button>
             <button id="toggle-touch-btn" class="secondary-btn" type="button" aria-pressed="false">Touch controls: Off</button>
@@ -143,6 +160,8 @@
               <input id="world-seed" type="text" maxlength="48" placeholder="Random if left blank" autocomplete="off" spellcheck="false" />
               <button id="btn-random-seed" class="secondary-btn" type="button">Shuffle</button>
             </div>
+            <label for="world-mode">Game mode</label>
+            <select id="world-mode"><option value="survival">Survival</option><option value="creative">Creative</option></select>
             <button class="primary-btn" type="submit">Create world</button>
           </form>
         </div>

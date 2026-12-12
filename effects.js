@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { BLOCK_ID } from './world.js';
+import { FULL_BOX, isFullCube, selectionBox } from './blocks.js';
 import { isBlockId } from './items.js';
 
 function crackTexture(step) {
@@ -59,6 +59,8 @@ export class WorldEffects {
     this.grip.add(arm);
     this.held = null;
     this.heldId = null;
+    this.offhand = null;
+    this.offhandId = null;
     this.swingTime = 1;
     this.equipTime = 0;
     this.stepPhase = 0;
@@ -90,15 +92,23 @@ export class WorldEffects {
     if (this.held) this.grip.remove(this.held);
     this.held = null;
     if (!id) return;
-    const cube = isBlockId(id) && id !== BLOCK_ID.TORCH;
+    const cube = isBlockId(id) && isFullCube(id);
     this.held = new THREE.Mesh(cube ? this.blockGeometry : this.spriteGeometry, cube ? this.getBlockMaterials(id) : this.getIconMaterial(id));
     this.held.position.set(cube ? -0.015 : -0.04, cube ? 0.035 : 0.065, -0.045);
     this.held.rotation.set(cube ? 0.27 : -0.1, cube ? -0.57 : -0.2, cube ? -0.12 : -0.14);
     this.grip.add(this.held);
   }
 
+  setOffhand(id) {
+    if (id === this.offhandId) return;
+    this.offhandId = id;
+    if (this.offhand) this.viewScene.remove(this.offhand);
+    this.offhand = id ? new THREE.Mesh(this.spriteGeometry, this.getIconMaterial(id)) : null;
+    if (this.offhand) this.viewScene.add(this.offhand);
+  }
+
   makeDrop(id) {
-    return isBlockId(id) && id !== BLOCK_ID.TORCH
+    return isBlockId(id) && isFullCube(id)
       ? new THREE.Mesh(this.dropGeometry, this.getBlockMaterials(id))
       : new THREE.Mesh(this.dropSprite, this.getIconMaterial(id));
   }
@@ -119,11 +129,9 @@ export class WorldEffects {
       this.cracks.material.map = this.crackStages[stage];
       this.cracks.material.needsUpdate = true;
     }
-    this.cracks.position.set(hit.x + 0.5, hit.y + 0.5, hit.z + 0.5);
-    if (hit.id === BLOCK_ID.TORCH) {
-      this.cracks.scale.set(0.167, 0.65, 0.167);
-      this.cracks.position.y = hit.y + 0.325;
-    } else this.cracks.scale.setScalar(1);
+    const box = selectionBox(hit.id) ?? FULL_BOX;
+    this.cracks.position.set(hit.x + (box[0] + box[3]) / 2, hit.y + (box[1] + box[4]) / 2, hit.z + (box[2] + box[5]) / 2);
+    this.cracks.scale.set(box[3] - box[0], box[4] - box[1], box[5] - box[2]);
   }
 
   burst(x, y, z, color, amount = 10, speed = 1) {
@@ -142,12 +150,13 @@ export class WorldEffects {
     this.particleMesh.geometry.setDrawRange(0, 0);
     this.setCrack(null, 0);
     this.setHeld(null);
+    this.setOffhand(null);
     this.swingTime = 1;
     this.stepPhase = this.wave = 0;
     this.lookSway = [0, 0];
   }
 
-  update(dt, { aspect, distance, grounded, sprint, eat, touch, attack, brightness = 1 }) {
+  update(dt, { aspect, distance, grounded, sprint, eat, touch, attack, bow = 0, blocking = 0, blockMain = false, brightness = 1 }) {
     if (this.viewCamera.aspect !== aspect) {
       this.viewCamera.aspect = aspect;
       this.viewCamera.updateProjectionMatrix();
@@ -165,6 +174,23 @@ export class WorldEffects {
     this.grip.position.set(aspect * (touch ? 0.385 : 0.39) + bobX - stroke * 0.27 - eatMotion * 0.8 - this.lookSway[0],
       -0.39 + bobY - this.equipTime * 1.2 + stroke * 0.055 + eatMotion + this.lookSway[1], -0.86 - 0.21 * stroke);
     this.grip.rotation.set(-stroke * 0.4 + eatMotion, stroke * 0.65 - this.lookSway[0] * 2, stroke * 0.34 - bobX * 1.4);
+    if (bow) {
+      this.grip.position.x -= bow * 0.23;
+      this.grip.position.y += bow * 0.12;
+      this.grip.rotation.y += bow * 0.34;
+    }
+    if (blockMain) {
+      this.grip.position.x -= blocking * aspect * 0.19;
+      this.grip.position.y += blocking * 0.26;
+      this.grip.rotation.z -= blocking * 0.23;
+    }
+    if (this.offhand) {
+      this.offhand.visible = !blockMain;
+      const guard = blockMain ? 0 : blocking;
+      this.offhand.position.set(aspect * (-0.42 + guard * 0.19) + bobX, -0.42 + guard * 0.26 + bobY, -0.83);
+      this.offhand.rotation.set(guard * -0.2, 0.28 * (1 - guard), -0.17 + guard * 0.1);
+      this.offhand.scale.setScalar(1 + guard * 0.4);
+    }
     this.fillLight.intensity = 0.78 + brightness * 1.12;
     let count = 0;
     for (let i = this.particles.length - 1; i >= 0; i--) {

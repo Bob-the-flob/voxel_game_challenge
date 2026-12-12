@@ -1,7 +1,10 @@
-import { BLOCK_ID, isSolidBlock } from './world.js';
+import { BLOCK_ID } from './blocks.js';
+import { coveredByWater, overlapsVoxel, sweepVertical } from './survival.js';
 
 const ACTIVE_RANGE = 42;
 const DESPAWN_SECONDS = 300;
+const DROP_HALF_HEIGHT = 0.12;
+const DROP_RADIUS = 0.09;
 
 export class ItemDrops {
   constructor(scene, makeMesh) {
@@ -41,22 +44,21 @@ export class ItemDrops {
         continue;
       }
       const nextX = d.x + d.dx * dt, nextZ = d.z + d.dz * dt;
-      const bx = Math.floor(d.x), by = Math.floor(d.y), bz = Math.floor(d.z);
-      if (!isSolidBlock(read(Math.floor(nextX), by, bz))) d.x = nextX;
+      const feet = d.y - DROP_HALF_HEIGHT;
+      if (!overlapsVoxel(read, nextX, feet, d.z, DROP_RADIUS, DROP_HALF_HEIGHT * 2)) d.x = nextX;
       else d.dx *= -0.25;
-      if (!isSolidBlock(read(bx, by, Math.floor(nextZ)))) d.z = nextZ;
+      if (!overlapsVoxel(read, d.x, feet, nextZ, DROP_RADIUS, DROP_HALF_HEIGHT * 2)) d.z = nextZ;
       else d.dz *= -0.25;
-      const submerged = read(bx, by, bz) === BLOCK_ID.WATER;
+      const bx = Math.floor(d.x), by = Math.floor(d.y), bz = Math.floor(d.z);
+      const submerged = coveredByWater(read, d.x, d.y - 0.04, d.z);
       d.dy = submerged ? Math.min(1.2, d.dy + dt * 5) : Math.max(-11, d.dy - dt * 19);
       if (submerged && read(bx, by + 1, bz) === BLOCK_ID.AIR && d.y + d.dy * dt > by + 0.89) {
         d.y = by + 0.89;
         d.dy = 0;
       } else {
-        const nextY = d.y + d.dy * dt;
-        const atY = Math.floor(nextY - (d.dy < 0 ? 0.12 : -0.12));
-        if (!isSolidBlock(read(Math.floor(d.x), atY, Math.floor(d.z)))) d.y = nextY;
-        else if (d.dy < 0) { d.y = atY + 1.12; d.dy = 0; }
-        else d.dy = 0;
+        const stop = sweepVertical(read, d.x, feet, d.z, feet + d.dy * dt, DROP_RADIUS, DROP_HALF_HEIGHT * 2);
+        d.y = stop === null ? d.y + d.dy * dt : stop + DROP_HALF_HEIGHT;
+        if (stop !== null) d.dy = 0;
       }
       const settle = Math.exp(-dt * (d.dy === 0 ? 7 : 1.8));
       d.dx *= settle; d.dz *= settle;
